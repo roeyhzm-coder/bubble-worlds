@@ -192,6 +192,26 @@ export interface HabitTopicsSetting {
   updated_at: number;
 }
 
+/** One "📌 לזכור לעשות" item: an open-ended to-do outside the 6 daily slots. */
+export interface BacklogTask {
+  id: string;
+  text: string;
+  /** Longer details / links / thoughts, edited in the note modal. */
+  notes?: string;
+  completed: boolean;
+  /** Display position among the active items (drag-and-drop). */
+  order: number;
+  created_at: number;
+  /** ms of the last edit / toggle / move; the newer copy wins a cloud merge. */
+  updated_at: number;
+}
+
+/** The `backlog_tasks` app setting: items plus tombstones of permanently deleted / promoted ids. */
+export interface BacklogSetting {
+  items: BacklogTask[];
+  deleted_ids: string[];
+}
+
 export interface AppSnapshot {
   categories: Category[];
   bubbles: Bubble[];
@@ -204,6 +224,8 @@ export interface AppSnapshot {
   deletedIds: string[];
   /** Absent until the topic list is first edited (the starter suggestions are shown meanwhile). */
   habitTopics?: HabitTopicsSetting;
+  /** Absent until the first backlog item is added on any device. */
+  backlog?: BacklogSetting;
 }
 
 export type DrillNode =

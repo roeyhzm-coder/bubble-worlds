@@ -1,9 +1,11 @@
 import { AnimatePresence, Reorder, motion, useDragControls } from "framer-motion";
 import { FileText, Flag, GripVertical, Moon, Plus, Star, Sun, Trash2 } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
+import { activeBacklog } from "../lib/backlog";
 import { archivedTasks, bangs, dateTasks, tomorrowKey } from "../lib/daily";
 import { todayKey } from "../lib/defaults";
 import { useApp } from "../state/AppProvider";
+import { BacklogTasksView } from "./BacklogTasksView";
 import { DailyImportantSelector } from "./DailyImportantSelector";
 import { DailyStarSelector } from "./DailyStarSelector";
 import { DailyTaskNoteModal } from "./DailyTaskNoteModal";
@@ -26,6 +28,12 @@ export function DailyTasks() {
   const [starPicker, setStarPicker] = useState(false);
   const [importantPicker, setImportantPicker] = useState(false);
   const [noteId, setNoteId] = useState<string | null>(null);
+  // Third tab; the today/tomorrow choice itself stays in dailyViewDate. Today is the default.
+  const [backlogOpen, setBacklogOpen] = useState(false);
+  const backlogCount = useMemo(
+    () => activeBacklog(snapshot.backlog).filter((item) => item.text.trim()).length,
+    [snapshot.backlog],
+  );
   const today = todayKey();
   const tomorrow = tomorrowKey();
   const planningTomorrow = dailyViewDate === tomorrow;
@@ -78,7 +86,7 @@ export function DailyTasks() {
           <div className="min-w-0 truncate text-[15px] font-extrabold text-slate-800">
             {snapshot.pageLabels.daily}
           </div>
-          {total > 0 && (
+          {total > 0 && !backlogOpen && (
             <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
               <button
                 type="button"
@@ -108,34 +116,70 @@ export function DailyTasks() {
           )}
         </div>
         <div className="mb-2 text-[11px] font-bold text-slate-400">
-          {planningTomorrow
+          {backlogOpen
+            ? "רשימה פתוחה · בלי הגבלה · העבר להיום כשמתפנה מקום"
+            : planningTomorrow
             ? "תכנון לילה למחר · ללא סימני דחייה"
             : `${done}/${total || 6} הושלמו · דחייה רק ממשימות אתמול`}
         </div>
-        <div className="card grid grid-cols-2 gap-1.5 p-1">
+        <div role="tablist" aria-label="תצוגת משימות" className="card grid grid-cols-[1fr_1fr_1.35fr] gap-1 p-1">
           <button
             type="button"
-            onClick={() => setDailyViewDate(today)}
-            className={`flex h-10 items-center justify-center gap-1 rounded-xl text-[12px] font-extrabold ${
-              !planningTomorrow ? "bg-gradient-to-b from-amber-100 to-amber-200/70 text-amber-900 shadow-[inset_0_1px_0_rgba(255,255,255,0.7)]" : "text-slate-500 hover:bg-slate-50"
+            role="tab"
+            aria-selected={!backlogOpen && !planningTomorrow}
+            onClick={() => {
+              setBacklogOpen(false);
+              setDailyViewDate(today);
+            }}
+            className={`flex h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl px-1 text-[12px] font-extrabold sm:text-sm ${
+              !backlogOpen && !planningTomorrow ? "bg-gradient-to-b from-amber-100 to-amber-200/70 text-amber-900 shadow-[inset_0_1px_0_rgba(255,255,255,0.7)]" : "text-slate-500 hover:bg-slate-50"
             }`}
           >
-            <Sun size={14} />
-            משימות להיום
+            <Sun size={14} className="shrink-0" aria-hidden="true" />
+            <span className="sm:hidden">להיום</span>
+            <span className="hidden sm:inline">משימות להיום</span>
           </button>
           <button
             type="button"
-            onClick={() => setDailyViewDate(tomorrow)}
-            className={`flex h-10 items-center justify-center gap-1 rounded-xl text-[12px] font-extrabold ${
-              planningTomorrow ? "bg-gradient-to-b from-indigo-100 to-indigo-200/70 text-indigo-900 shadow-[inset_0_1px_0_rgba(255,255,255,0.7)]" : "text-slate-500 hover:bg-slate-50"
+            role="tab"
+            aria-selected={!backlogOpen && planningTomorrow}
+            onClick={() => {
+              setBacklogOpen(false);
+              setDailyViewDate(tomorrow);
+            }}
+            className={`flex h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl px-1 text-[12px] font-extrabold sm:text-sm ${
+              !backlogOpen && planningTomorrow ? "bg-gradient-to-b from-indigo-100 to-indigo-200/70 text-indigo-900 shadow-[inset_0_1px_0_rgba(255,255,255,0.7)]" : "text-slate-500 hover:bg-slate-50"
             }`}
           >
-            <Moon size={14} />
-            תכנון למחר
+            <Moon size={14} className="shrink-0" aria-hidden="true" />
+            <span className="sm:hidden">למחר</span>
+            <span className="hidden sm:inline">תכנון למחר</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={backlogOpen}
+            onClick={() => setBacklogOpen(true)}
+            className={`flex h-10 min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl px-1 text-[12px] font-extrabold sm:text-sm ${
+              backlogOpen ? "bg-gradient-to-b from-sky-100 to-sky-200/70 text-sky-900 shadow-[inset_0_1px_0_rgba(255,255,255,0.7)]" : "text-slate-500 hover:bg-slate-50"
+            }`}
+          >
+            <span aria-hidden="true">📌</span>
+            לזכור לעשות
+            {backlogCount > 0 && (
+              <span className="rounded-full bg-sky-600 px-1.5 text-[10px] leading-4 text-white" aria-label={`${backlogCount} פתוחים`}>
+                {backlogCount}
+              </span>
+            )}
           </button>
         </div>
       </div>
 
+      {backlogOpen ? (
+        <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 scroll-clear no-scrollbar">
+          <BacklogTasksView />
+        </div>
+      ) : (
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden px-3 scroll-clear no-scrollbar">
         <AnimatePresence initial={false}>
           {starred.length > 0 && (
@@ -287,6 +331,7 @@ export function DailyTasks() {
           </div>
         )}
       </div>
+      )}
       <DailyTaskNoteModal
         task={noteTask}
         slot={noteSlot}

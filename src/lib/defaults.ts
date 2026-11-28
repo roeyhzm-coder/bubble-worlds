@@ -113,6 +113,7 @@ export function mergeSeed(snapshot: AppSnapshot): AppSnapshot {
     successes: asSuccesses(snapshot.successes).filter((item) => !deleted.has(item.id)),
     deletedIds: [...deleted],
     ...(snapshot.habitTopics ? { habitTopics: snapshot.habitTopics } : {}),
+    ...(snapshot.backlog ? { backlog: snapshot.backlog } : {}),
   };
 }
 

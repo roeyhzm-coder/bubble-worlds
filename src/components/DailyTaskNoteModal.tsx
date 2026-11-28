@@ -12,6 +12,8 @@ interface DailyTaskNoteModalProps {
   slot: number;
   onSave: (id: string, details: { text: string; notes: string; is_important: boolean }) => void;
   onClose: () => void;
+  /** "backlog": a 📌 לזכור לעשות item, so no slot number and no important flag. */
+  mode?: "daily" | "backlog";
 }
 
 /**
@@ -20,7 +22,8 @@ interface DailyTaskNoteModalProps {
  * never lost. The backdrop is sized to window.visualViewport and the panel is top-anchored, so
  * with the soft keyboard open the whole panel, including Save in its header, stays above it.
  */
-export function DailyTaskNoteModal({ task, slot, onSave, onClose }: DailyTaskNoteModalProps) {
+export function DailyTaskNoteModal({ task, slot, onSave, onClose, mode = "daily" }: DailyTaskNoteModalProps) {
+  const backlog = mode === "backlog";
   const open = task !== null;
   const panel = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLTextAreaElement>(null);
@@ -130,7 +133,7 @@ export function DailyTaskNoteModal({ task, slot, onSave, onClose }: DailyTaskNot
                       starred ? "bg-white/15 text-blue-50" : "bg-amber-100 text-amber-900"
                     }`}
                   >
-                    {slot}
+                    {backlog ? "📌" : slot}
                   </span>
                   {starred && (
                     <Star
@@ -147,7 +150,7 @@ export function DailyTaskNoteModal({ task, slot, onSave, onClose }: DailyTaskNot
                     aria-hidden="true"
                     className={`shrink-0 ${starred ? "text-blue-200" : "text-amber-600"}`}
                   />
-                  <span className="truncate">פתק משימה</span>
+                  <span className="truncate">{backlog ? "לזכור לעשות" : "פתק משימה"}</span>
                 </h3>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <button
@@ -203,9 +206,9 @@ export function DailyTaskNoteModal({ task, slot, onSave, onClose }: DailyTaskNot
                 </label>
               </div>
 
-              {(hasNotes || !starred) && (
+              {(hasNotes || (!starred && !backlog)) && (
                 <div className="flex shrink-0 items-center justify-between gap-2 border-t border-slate-100 px-2 pb-2 pt-1">
-                  {!starred ? (
+                  {!starred && !backlog ? (
                     <button
                       type="button"
                       onClick={() => setImportant((value) => !value)}

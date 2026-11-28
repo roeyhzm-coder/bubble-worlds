@@ -1,6 +1,7 @@
 import { BUBBLE_EXTRA_KEYS, type AppSnapshot, type Bubble } from "../types";
 import { mergeDailyTasks } from "./daily";
 import { EMPTY_SNAPSHOT, STORAGE_KEY, mergeSeed } from "./defaults";
+import { asBacklog, mergeBacklogTasks } from "./backlog";
 import { asHabitTopics, mergeHabitTopics } from "./habitTopics";
 import { mergeSuccesses } from "./successes";
 
@@ -20,6 +21,7 @@ export function loadLocal(): AppSnapshot {
       successes: Array.isArray(parsed.successes) ? parsed.successes : [],
       deletedIds: Array.isArray(parsed.deletedIds) ? parsed.deletedIds : [],
       habitTopics: asHabitTopics(parsed.habitTopics),
+      backlog: safeBacklog(parsed.backlog),
     });
   } catch {
     // Keep the unreadable payload instead of letting the next save overwrite it.
@@ -30,6 +32,15 @@ export function loadLocal(): AppSnapshot {
       /* storage unavailable */
     }
     return mergeSeed(EMPTY_SNAPSHOT);
+  }
+}
+
+/** A corrupt local backlog falls back to "unset" instead of failing the whole load. */
+function safeBacklog(value: unknown) {
+  try {
+    return asBacklog(value);
+  } catch {
+    return undefined;
   }
 }
 
@@ -158,5 +169,6 @@ export function mergeSnapshots(
     successes: mergeSuccesses(winsA ?? [], winsB ?? []).filter((item) => !deleted.has(item.id)),
     deletedIds: [...deleted],
     habitTopics: mergeHabitTopics(local.habitTopics, remote.habitTopics, prefer),
+    backlog: mergeBacklogTasks(local.backlog, remote.backlog),
   });
 }

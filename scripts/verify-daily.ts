@@ -22,6 +22,18 @@ import {
   mergeHabitTopics,
   renameHabitTopic,
 } from "../src/lib/habitTopics.ts";
+import {
+  activeBacklog,
+  addBacklogTask,
+  asBacklog,
+  completedBacklog,
+  deleteBacklogTasks,
+  mergeBacklogTasks,
+  patchBacklogTask,
+  promoteBacklogTask,
+  reorderBacklog,
+} from "../src/lib/backlog.ts";
+import type { BacklogSetting, BacklogTask } from "../src/types.ts";
 
 function key(date: Date): string {
   const y = date.getFullYear();
@@ -289,6 +301,89 @@ function task(id: string, text: string, date: string, extra: Partial<DailyTask> 
   check("delete clears the topic but keeps every habit", removed.ok && removed.bubbles.length === 2 && removed.bubbles[0]?.habit_topic === "" && removed.setting.items.length === 0);
   const grouped = groupByTopic(habits, ["כושר"]);
   check("untopiced habits group last", grouped.length === 2 && grouped[1]?.topic === null);
+}
+
+// Backlog ("📌 לזכור לעשות"): granular multi-device merge, tombstones, reorder, 6-slot promotion.
+{
+  const item = (id: string, text: string, extra: Partial<BacklogTask> = {}): BacklogTask => ({
+    id, text, completed: false, order: 0, created_at: 1, updated_at: 1, ...extra,
+  });
+  const phone: BacklogSetting = {
+    items: [
+      item("b1", "לקרוא על journaling", { notes: "קישור מהטלפון", order: 0, updated_at: 50 }),
+      item("b2", "ישן", { order: 1, updated_at: 10 }),
+      item("b3", "רק בטלפון", { order: 2, updated_at: 5 }),
+    ],
+    deleted_ids: ["b4"],
+  };
+  const desktop: BacklogSetting = {
+    items: [
+      item("b1", "לקרוא", { order: 5, updated_at: 20 }),
+      item("b2", "עודכן במחשב", { notes: "פרטים", order: 3, updated_at: 40 }),
+      item("b4", "נמחק בטלפון", { updated_at: 999 }),
+      item("b5", "רק במחשב", { order: 4, updated_at: 7 }),
+    ],
+    deleted_ids: [],
+  };
+  for (const [name, merged] of [
+    ["phone→desktop", mergeBacklogTasks(phone, desktop)],
+    ["desktop→phone", mergeBacklogTasks(desktop, phone)],
+  ] as const) {
+    const byId = new Map((merged?.items ?? []).map((entry) => [entry.id, entry]));
+    check(`backlog merge keeps newest updated_at (${name})`, byId.get("b1")?.text === "לקרוא על journaling" && byId.get("b2")?.text === "עודכן במחשב");
+    check(`backlog merge keeps notes and order (${name})`, byId.get("b1")?.notes === "קישור מהטלפון" && byId.get("b1")?.order === 0 && byId.get("b2")?.notes === "פרטים" && byId.get("b2")?.order === 3);
+    check(`backlog merge never resurrects deleted items (${name})`, !byId.has("b4") && Boolean(merged?.deleted_ids.includes("b4")));
+    check(`backlog merge unions one-sided items (${name})`, byId.has("b3") && byId.has("b5") && byId.size === 4);
+    const orders = (merged?.items ?? []).map((entry) => entry.order);
+    check(`backlog merge sorted by order (${name})`, orders.every((o, i) => i === 0 || (orders[i - 1] ?? 0) <= o));
+  }
+  check("backlog unset side never beats a set list", mergeBacklogTasks(undefined, phone) === phone && mergeBacklogTasks(phone, undefined) === phone);
+  check("corrupt backlog payload counts as unset", asBacklog("{bad") === undefined && asBacklog({ items: "x" }) === undefined);
+  check("backlog parse drops tombstoned rows", asBacklog({ items: [item("z", "x")], deleted_ids: ["z"] })?.items.length === 0);
+
+  const added = addBacklogTask(phone, "  חדש  ", 100, "b9");
+  check("backlog add goes to the top, trimmed", added.id === "b9" && activeBacklog(added.setting)[0]?.id === "b9" && activeBacklog(added.setting)[0]?.text === "חדש");
+  check("backlog add ignores empty text", addBacklogTask(phone, "   ", 100).id === null);
+  const unlimited = Array.from({ length: 12 }).reduce<BacklogSetting>((acc, _, n) => addBacklogTask(acc, `פריט ${n}`, n, `u${n}`).setting, { items: [], deleted_ids: [] });
+  check("backlog has no 6-item cap", activeBacklog(unlimited).length === 12);
+
+  const reordered = reorderBacklog(phone, ["b3", "b1", "b2"], 200);
+  const ro = activeBacklog(reordered);
+  check("backlog reorder applies order and stamps moved items", ro.map((e) => e.id).join() === "b3,b1,b2" && ro[0]?.updated_at === 200 && ro[0]?.order === 0);
+  check("backlog reorder rejects mismatched ids", reorderBacklog(phone, ["b1"], 200) === phone);
+
+  const toggled = patchBacklogTask(phone, "b2", { completed: true }, 300);
+  check("completed items leave the active list", !activeBacklog(toggled).some((e) => e.id === "b2") && completedBacklog(toggled)[0]?.id === "b2");
+  check("patch with no change is a no-op", patchBacklogTask(phone, "b1", { text: "לקרוא על journaling" }, 300) === phone);
+  const removed = deleteBacklogTasks(phone, ["b1"]);
+  check("delete tombstones the id", !removed.items.some((e) => e.id === "b1") && removed.deleted_ids.includes("b1"));
+  check("deleted item stays gone after merging a stale copy", !(mergeBacklogTasks(removed, phone)?.items ?? []).some((e) => e.id === "b1"));
+
+  // Promotion into the daily 6 slots.
+  const day = applyDailyRollover([], today);
+  const firstBlank = dateTasks(day, today)[0];
+  const promoted = promoteBacklogTask(day, phone, "b1", today, 400, "day-promoted");
+  const promotedRows = promoted.ok ? dateTasks(promoted.dailyTasks, today) : [];
+  check(
+    "promote fills the first empty slot (text + notes kept)",
+    promoted.ok &&
+      promotedRows.length === DAILY_SLOT_COUNT &&
+      promotedRows[0]?.id === "day-promoted" &&
+      promotedRows[0]?.text === "לקרוא על journaling" &&
+      promotedRows[0]?.notes === "קישור מהטלפון" &&
+      !promotedRows.some((row) => row.id === firstBlank?.id),
+  );
+  check("promote removes the item from the backlog", promoted.ok && !promoted.backlog.items.some((e) => e.id === "b1") && promoted.backlog.deleted_ids.includes("b1"));
+  const full = dateTasks(day, today).map((row, n) => ({ ...row, text: `משימה ${n}` }));
+  const refused = promoteBacklogTask(full, phone, "b1", today, 400);
+  check("promote refuses when all 6 slots are filled", !refused.ok && refused.reason === "full");
+  const noteOnly = dateTasks(day, today).map((row, n) => (n === 0 ? { ...row, notes: "רק פתק" } : { ...row, text: `משימה ${n}` }));
+  check("a note-only row is not a free slot", !promoteBacklogTask(noteOnly, phone, "b1", today, 400).ok);
+  const fewer = dateTasks(day, today).slice(0, 3).map((row, n) => ({ ...row, text: `משימה ${n}` }));
+  const appended = promoteBacklogTask(fewer, phone, "b1", today, 400, "day-app");
+  check("promote appends when rows were deleted below 6", appended.ok && dateTasks(appended.dailyTasks, today).length === 4 && dateTasks(appended.dailyTasks, today)[3]?.id === "day-app");
+  const after = promoted.ok ? applyDailyRollover(promoted.dailyTasks, today, { trimBlanks: false }) : [];
+  check("6-slot limit holds after promotion + rollover", dateTasks(after, today).length === DAILY_SLOT_COUNT);
 }
 
 if (failures) {

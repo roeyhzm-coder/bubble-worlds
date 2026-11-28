@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   BW_TABLES,
   type AppSnapshot,
+  type BacklogSetting,
   type Bubble,
   type BubbleExtrasEntry,
   type Category,
@@ -11,6 +12,7 @@ import {
   type RoutineTime,
   type WorldKind,
 } from "../types";
+import { asBacklog, mergeBacklogTasks } from "./backlog";
 import { applyDailyRollover, asDailyTasks } from "./daily";
 import { asHabitTopics } from "./habitTopics";
 import { toBubbleRow, toCategoryRow } from "./rows";
@@ -348,6 +350,7 @@ export async function fetchRemoteSnapshot(): Promise<AppSnapshot | null> {
     successes: asSuccesses(map.successes),
     deletedIds,
     habitTopics: readHabitTopics(map.habit_topics),
+    backlog: readBacklog(map.backlog_tasks),
   };
 }
 
@@ -357,6 +360,16 @@ function readHabitTopics(value: unknown): HabitTopicsSetting | undefined {
     return asHabitTopics(value);
   } catch (error) {
     console.warn("habit_topics payload is corrupted; keeping the local list", error);
+    return undefined;
+  }
+}
+
+/** Unreadable or missing cloud backlog counts as "never set", so the local list is kept. */
+function readBacklog(value: unknown): BacklogSetting | undefined {
+  try {
+    return asBacklog(value);
+  } catch (error) {
+    console.warn("backlog_tasks payload is corrupted; keeping the local list", error);
     return undefined;
   }
 }
@@ -496,6 +509,40 @@ export function syncHabitTopics(local: HabitTopicsSetting | undefined): Promise<
   return run;
 }
 
+let backlogChain: Promise<unknown> = Promise.resolve();
+
+/**
+ * Fetch-before-write for backlog_tasks: the cloud list is merged per item with this device's
+ * (newer `updated_at` wins, tombstones unioned) and the result written back. Serialized, and
+ * nothing is written when the read fails or nothing changed.
+ */
+export function syncBacklog(local: BacklogSetting | undefined): Promise<string | null> {
+  const run = backlogChain.then(async (): Promise<string | null> => {
+    if (!local) return null;
+    const supabase = await getClient();
+    if (!supabase) return null;
+    const { data, error } = await supabase
+      .from(BW_TABLES.settings)
+      .select("value")
+      .eq("key", "backlog_tasks")
+      .maybeSingle();
+    if (error) {
+      console.warn("backlog_tasks read failed; skipping write", error.message);
+      return error.message;
+    }
+    const remote = readBacklog((data as { value?: unknown } | null)?.value);
+    const merged = mergeBacklogTasks(local, remote) ?? local;
+    if (remote && JSON.stringify(remote) === JSON.stringify(merged)) return null;
+    const { error: writeError } = await supabase
+      .from(BW_TABLES.settings)
+      .upsert({ key: "backlog_tasks", value: merged });
+    if (writeError) console.warn("backlog_tasks write failed", writeError.message);
+    return writeError?.message ?? null;
+  });
+  backlogChain = run.catch(() => null);
+  return run;
+}
+
 export async function upsertColorRoles(colorRoles: ColorRoles): Promise<void> {
   return upsertSetting("color_roles", colorRoles);
 }
@@ -546,6 +593,8 @@ export async function pushSnapshotToCloud(snapshot: AppSnapshot): Promise<PushRe
   if (tombstoneError) result.errors.push(`מחיקות: ${tombstoneError}`);
   const topicsError = await syncHabitTopics(snapshot.habitTopics);
   if (topicsError) result.errors.push(`תחומים: ${topicsError}`);
+  const backlogError = await syncBacklog(snapshot.backlog);
+  if (backlogError) result.errors.push(`לזכור לעשות: ${backlogError}`);
   result.ok = result.errors.length === 0;
   return result;
 }
@@ -577,6 +626,7 @@ export async function forcePushSnapshotToCloud(snapshot: AppSnapshot): Promise<P
     { key: "bubble_extras", value: collectBubbleExtras(snapshot.bubbles) },
     { key: "deleted_ids", value: asIdList(snapshot.deletedIds) },
     ...(snapshot.habitTopics ? [{ key: "habit_topics", value: snapshot.habitTopics }] : []),
+    ...(snapshot.backlog ? [{ key: "backlog_tasks", value: snapshot.backlog }] : []),
   ];
   // Categories first so bubbles never reference a missing parent row; the rest goes in parallel.
   if (snapshot.categories.length) {
