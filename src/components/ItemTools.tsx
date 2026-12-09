@@ -41,7 +41,7 @@ import {
   sessionProgress,
   trackingProgress,
 } from "../lib/tracking";
-import { habitFrequency, weeklyScorecard } from "../lib/weeklyTracking";
+import { effectiveMonthlyTarget, habitFrequency, monthlyScorecard, weeklyScorecard } from "../lib/weeklyTracking";
 import { MULTI_DAILY_COLOR, WEEKDAYS, dueText, findTriangle, nextWeekdayIso } from "../lib/triangles";
 import { useApp } from "../state/AppProvider";
 import type { Bubble, ToolTemplate, TriangleType } from "../types";
@@ -796,9 +796,10 @@ function TrackingTools({
   const progress = trackingProgress(item);
   const doneToday = hasDate(item.tracking_history);
   const currentWeek = weeklyScorecard(item, todayKey())?.weeks[0];
+  const currentMonth = monthlyScorecard(item, todayKey())?.months[0];
   const streak = itemStreak(item);
   const baseStreak = useMemo(
-    () => computeStreak(item.tracking_history, item.streak_mode, habitFrequency(item)),
+    () => computeStreak(item.tracking_history, item.streak_mode, habitFrequency(item), effectiveMonthlyTarget(item)),
     [item],
   );
   const loggedDays = new Set(item.tracking_history ?? []).size;
@@ -818,6 +819,7 @@ function TrackingTools({
           <div>🔥 רצף {streak}</div>
         </div>
         {currentWeek && <WeekPill week={currentWeek} label="השבוע" />}
+        {currentMonth && <WeekPill week={currentMonth} label="החודש" />}
       </div>
 
       <div className="grid grid-cols-[7fr_3fr] gap-1.5">
@@ -1115,9 +1117,10 @@ function MultiDailyTools({ item, color }: { item: Bubble; color: string }) {
   const percent = Math.round(fraction * 100);
   const base = baseDailyTarget(item);
   const currentWeek = weeklyScorecard(item, todayKey())?.weeks[0];
+  const currentMonth = monthlyScorecard(item, todayKey())?.months[0];
   const streak = itemStreak(item);
   const baseStreak = useMemo(
-    () => computeStreak(activeDays(item), item.streak_mode, habitFrequency(item)),
+    () => computeStreak(activeDays(item), item.streak_mode, habitFrequency(item), effectiveMonthlyTarget(item)),
     [item],
   );
   const routine = routineSlot(routineOf(item));
@@ -1143,6 +1146,7 @@ function MultiDailyTools({ item, color }: { item: Bubble; color: string }) {
           <div>🔥 רצף {streak}</div>
         </div>
         {currentWeek && <WeekPill week={currentWeek} label="השבוע" />}
+        {currentMonth && <WeekPill week={currentMonth} label="החודש" />}
       </div>
 
       <div className="space-y-2 rounded-2xl p-2 ring-1" style={{ background: tint(accent, 10), ["--tw-ring-color" as string]: tint(accent, 35) }}>

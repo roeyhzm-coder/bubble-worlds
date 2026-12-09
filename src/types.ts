@@ -104,6 +104,11 @@ export interface Bubble {
   order_index?: number;
   /** Habit: expected completions per Sun–Sat week (1–7); null/absent = no weekly quota. */
   weekly_target?: number | null;
+  /**
+   * Habit: completions expected per calendar month (1–4); null/absent = not monthly. Mutually
+   * exclusive with weekly_target (the cadence selector clears the other one).
+   */
+  monthly_target?: number | null;
   /** Habit: assigned topic name from the `habit_topics` catalog ("" / absent = none). */
   habit_topic?: string;
   /** Habit: why the user does it / its core benefit ("למה / התועלת"). */
@@ -134,6 +139,7 @@ export const BUBBLE_EXTRA_KEYS = [
   "daily_targets_by_date",
   "order_index",
   "weekly_target",
+  "monthly_target",
   "habit_topic",
   "habit_why",
   "habit_duration_min",

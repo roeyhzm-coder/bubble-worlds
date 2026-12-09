@@ -3,17 +3,22 @@ import { groupByTopic, habitTopicList } from "./habitTopics";
 import { baseDailyTarget, formatCredit, itemStreak, multiDailyProgress, sessionProgress, trackingProgress } from "./tracking";
 import { findTriangle } from "./triangles";
 import {
+  MONTH_LABELS,
   NEW_HABIT_LABEL,
   TIER_REPORT_LABELS,
   WEEK_LABELS,
   addDays,
-  adherenceRate,
+  effectiveMonthlyTarget,
   effectiveWeeklyTarget,
+  monthlyAdherence,
+  monthlyScorecard,
+  monthlyTargetLabel,
   habitFrequency,
   israeliWeekStart,
   normalizeDurationMin,
   weeklyCounts,
   weeklyScorecard,
+  type MonthlyScorecard,
   type WeeklyScorecard,
 } from "./weeklyTracking";
 
@@ -31,6 +36,8 @@ export interface HabitRow {
   /** "World › parent list" for orientation. */
   place: string;
   scorecard: WeeklyScorecard | null;
+  /** Set only for a monthly habit (then `scorecard` is null). */
+  monthCard: MonthlyScorecard | null;
 }
 
 export function itemPlace(snapshot: AppSnapshot, item: Bubble): string {
@@ -54,6 +61,7 @@ export function collectHabits(snapshot: AppSnapshot, today: string): HabitRow[] 
       type,
       place: itemPlace(snapshot, item),
       scorecard: supportsWeeklyTarget(type.template) ? weeklyScorecard(item, today) : null,
+      monthCard: supportsWeeklyTarget(type.template) ? monthlyScorecard(item, today) : null,
     });
   }
   return rows;
@@ -65,8 +73,11 @@ export function weeklyMinutes(row: HabitRow): number {
   if (minutes === null) return 0;
   const { template } = row.type;
   if (!supportsWeeklyTarget(template)) return 0;
-  const days = habitFrequency(row.item);
   const perDay = template === "multi_daily" ? baseDailyTarget(row.item) : 1;
+  // A monthly habit spreads its sessions over the month's ~4.35 weeks.
+  const monthly = effectiveMonthlyTarget(row.item);
+  if (monthly !== null) return Math.round((minutes * monthly * perDay * 12) / 52);
+  const days = habitFrequency(row.item);
   return minutes * days * perDay;
 }
 
@@ -74,7 +85,7 @@ export interface HabitSummary {
   habits: number;
   topics: number;
   weeklyMinutes: number;
-  /** % of habits whose last week (when it applied) met their target, or null with no weekly targets. */
+  /** % of closed periods (last week / last month, when they applied) on target, or null with none. */
   adherence: number | null;
 }
 
@@ -84,8 +95,25 @@ export function summarizeHabits(rows: readonly HabitRow[]): HabitSummary {
     habits: rows.length,
     topics: topics.size,
     weeklyMinutes: rows.reduce((sum, row) => sum + weeklyMinutes(row), 0),
-    adherence: adherenceRate(rows.map((row) => row.scorecard)),
+    adherence: combinedAdherence(rows),
   };
+}
+
+/** Weekly last-week hits and monthly last-month hits, pooled into one percentage. */
+function combinedAdherence(rows: readonly HabitRow[]): number | null {
+  let hit = 0;
+  let total = 0;
+  for (const row of rows) {
+    for (const week of row.scorecard?.weeks ?? []) {
+      if (!week.closed || !week.applicable) continue;
+      total += 1;
+      if (week.count >= week.target) hit += 1;
+    }
+  }
+  const months = monthlyAdherence(rows.map((row) => row.monthCard));
+  hit += months.hit;
+  total += months.total;
+  return total ? Math.round((hit / total) * 100) : null;
 }
 
 function templateName(template: ToolTemplate): string {
@@ -111,7 +139,14 @@ function frequencyLine(row: HabitRow): string {
     const s = sessionProgress(item);
     parts.push(`מונה: ${s.done}/${s.target} פעמים`);
   } else {
-    parts.push(target !== null ? `יעד שבועי: ${target} פעמים בשבוע` : "מעקב יומי (ללא יעד שבועי)");
+    const monthly = effectiveMonthlyTarget(item);
+    parts.push(
+      monthly !== null
+        ? `מעקב חודשי: ${monthlyTargetLabel(monthly)} (חודש קלנדרי)`
+        : target !== null
+          ? `יעד שבועי: ${target} פעמים בשבוע`
+          : "מעקב יומי (ללא יעד שבועי)",
+    );
     if (type.template === "multi_daily") {
       const m = multiDailyProgress(item);
       parts.push(`${baseDailyTarget(item)} פעמים ביום`);
@@ -128,6 +163,15 @@ function frequencyLine(row: HabitRow): string {
 
 function performanceLine(row: HabitRow, today: string): string {
   if (!supportsWeeklyTarget(row.type.template)) return "אין נתוני תאריכים (מונה הזדמנויות)";
+  if (row.monthCard) {
+    return row.monthCard.months
+      .map((month, i) => {
+        const label = `${MONTH_LABELS[i]} (${month.name})`;
+        if (!month.applicable) return `${label}: ${NEW_HABIT_LABEL} (טרם התחיל)`;
+        return `${label}: ${month.count}/${month.target} (${TIER_REPORT_LABELS[month.tier]})`;
+      })
+      .join(" | ");
+  }
   if (row.scorecard) {
     return row.scorecard.weeks
       .map((week, i) => {
@@ -158,9 +202,9 @@ export function buildHabitReport(snapshot: AppSnapshot, today: string, candidate
   lines.push(`- תחומים מכוסים: ${summary.topics}`);
   lines.push(`- זמן שבועי משוער: ${summary.weeklyMinutes} דקות (${formatCredit(Math.round((summary.weeklyMinutes / 60) * 10) / 10)} שעות)`);
   lines.push(
-    `- עמידה ביעדים שבועיים (שבוע שעבר): ${summary.adherence === null ? "אין יעדים שבועיים מוגדרים" : `${summary.adherence}%`}`,
+    `- עמידה ביעדים (שבוע שעבר / חודש שעבר): ${summary.adherence === null ? "אין יעדים שבועיים או חודשיים מוגדרים" : `${summary.adherence}%`}`,
   );
-  lines.push("- שבוע = ראשון עד שבת.");
+  lines.push("- שבוע = ראשון עד שבת; חודש = חודש קלנדרי (מה-1 עד סוף החודש).");
   lines.push("");
   lines.push("## ההרגלים לפי תחום");
   for (const group of groupByTopic(rows.map((row) => ({ ...row, habit_topic: row.item.habit_topic })), topics)) {
@@ -173,7 +217,9 @@ export function buildHabitReport(snapshot: AppSnapshot, today: string, candidate
       lines.push(`- למה / תועלת: ${row.item.habit_why?.trim() ? oneLine(row.item.habit_why) : "לא הוגדר"}`);
       if (row.item.notes?.trim()) lines.push(`- הערות / הסכם אישי: ${oneLine(row.item.notes)}`);
       lines.push(`- תדירות, משך ויעד: ${frequencyLine(row)}`);
-      lines.push(`- ביצוע בפועל (השבוע ושבוע שעבר): ${performanceLine(row, today)}`);
+      lines.push(
+        `- ביצוע בפועל (${row.monthCard ? "החודש וחודש שעבר" : "השבוע ושבוע שעבר"}): ${performanceLine(row, today)}`,
+      );
     }
   }
   if (rows.length === 0) lines.push("", "(אין עדיין הרגלים פעילים)");

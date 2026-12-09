@@ -1,6 +1,6 @@
 import type { Bubble, SessionOutcome, StreakMode, ToolTemplate } from "../types";
 import { todayKey } from "./defaults";
-import { habitFrequency } from "./weeklyTracking";
+import { effectiveMonthlyTarget, habitFrequency, monthlyStreak } from "./weeklyTracking";
 
 function parseDay(key: string): Date {
   const [y, m, d] = key.split("-").map(Number);
@@ -315,10 +315,13 @@ export function computeStreak(
   history: string[],
   mode: StreakMode,
   weeklyFrequency: number,
+  /** Monthly cadence (1–4 per calendar month): the streak counts consecutive months on target. */
+  monthlyTarget: number | null = null,
 ): number {
   const days = uniqueSorted(history);
   if (days.length === 0) return 0;
   if (mode === "cumulative") return days.length;
+  if (monthlyTarget !== null) return monthlyStreak(days, monthlyTarget, todayKey());
   const frequency = clampFrequency(weeklyFrequency);
   if (frequency < 7) return weeklyStreak(days, frequency);
 
@@ -340,7 +343,7 @@ export function computeStreak(
 
 /** Days with any session count toward the streak (multi-daily partial days included). */
 export function itemStreak(bubble: Bubble): number {
-  const base = computeStreak(activeDays(bubble), bubble.streak_mode, habitFrequency(bubble));
+  const base = computeStreak(activeDays(bubble), bubble.streak_mode, habitFrequency(bubble), effectiveMonthlyTarget(bubble));
   return Math.max(0, base + (bubble.streak_offset ?? 0));
 }
 

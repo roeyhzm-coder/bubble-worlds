@@ -150,9 +150,9 @@ function SuccessView({
   if (!item) return null;
   return (
     <Portal>
-      <div className="fixed inset-0 z-[80] grid place-items-center bg-slate-900/30 px-6" onClick={onClose}>
+      <div className="vv-fixed z-[80] grid place-items-center bg-slate-900/30 px-6 py-3" onClick={onClose}>
         <div
-          className="w-full max-w-sm rounded-2xl bg-white p-4 shadow-soft ring-1 ring-amber-100"
+          className="max-h-full w-full max-w-sm overflow-y-auto rounded-2xl bg-white p-4 shadow-soft ring-1 ring-amber-100"
           onClick={(e) => e.stopPropagation()}
         >
           <div className="flex items-start justify-between gap-2">

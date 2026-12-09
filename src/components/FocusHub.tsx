@@ -5,7 +5,7 @@ import { accentFill } from "../lib/accent";
 import { todayKey } from "../lib/defaults";
 import { collectHabits, supportsWeeklyTarget } from "../lib/habitReport";
 import { groupByTopic } from "../lib/habitTopics";
-import { weeklyScorecard } from "../lib/weeklyTracking";
+import { monthlyScorecard, weeklyScorecard } from "../lib/weeklyTracking";
 import { sortByOrder, stepOrder } from "../lib/order";
 import { ROUTINE_SLOTS, currentRoutine, routineOf, routineSlot, supportsRoutine } from "../lib/routine";
 import { useEscape } from "../lib/useEscape";
@@ -15,7 +15,7 @@ import { useApp } from "../state/AppProvider";
 import type { Bubble, RoutineTime, TriangleType } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { HabitAIExportModal } from "./HabitAIExportModal";
-import { WeeklyPills } from "./HabitProfile";
+import { MonthlyPills, WeeklyPills } from "./HabitProfile";
 import { HabitTopicsModal } from "./HabitTopicsModal";
 import { ReorderButtons } from "./ReorderButtons";
 import {
@@ -521,6 +521,7 @@ function HubCard({
   const progress = trackingProgress(item);
   const completed = isItemCompleted(item, type.template);
   const scorecard = supportsWeeklyTarget(type.template) ? weeklyScorecard(item, todayKey()) : null;
+  const monthCard = supportsWeeklyTarget(type.template) ? monthlyScorecard(item, todayKey()) : null;
   return (
     <div
       className={`rounded-2xl border bg-white transition-shadow ${
@@ -545,6 +546,11 @@ function HubCard({
           {scorecard && !open && (
             <div className="mt-0.5 flex">
               <WeeklyPills card={scorecard} />
+            </div>
+          )}
+          {monthCard && !open && (
+            <div className="mt-0.5 flex">
+              <MonthlyPills card={monthCard} />
             </div>
           )}
           {type.template === "counter" && (

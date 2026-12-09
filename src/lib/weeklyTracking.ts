@@ -135,6 +135,7 @@ export function normalizeWeeklyTarget(value: unknown): number | null {
 interface FrequencySource {
   weekly_target?: number | null;
   weekly_frequency?: number;
+  monthly_target?: number | null;
 }
 
 /**
@@ -143,6 +144,8 @@ interface FrequencySource {
  * old choices keep working without rewriting any stored data. 7 / unset = every day, no quota.
  */
 export function effectiveWeeklyTarget(item: FrequencySource): number | null {
+  // A monthly cadence owns the habit: no weekly quota, even if an old weekly value lingers.
+  if (normalizeMonthlyTarget(item.monthly_target) !== null) return null;
   const target = normalizeWeeklyTarget(item.weekly_target);
   if (target !== null) return target;
   const legacy = normalizeWeeklyTarget(item.weekly_frequency);
@@ -158,9 +161,14 @@ export function habitFrequency(item: FrequencySource): number {
  * Patch for the unified frequency control: both fields move together so the streak (column)
  * and the scorecard (extras) can never disagree again. `null` = every day, no weekly quota.
  */
-export function weeklyTargetPatch(target: number | null): { weekly_target: number | null; weekly_frequency: number } {
+export function weeklyTargetPatch(target: number | null): {
+  weekly_target: number | null;
+  weekly_frequency: number;
+  monthly_target: null;
+} {
   const next = normalizeWeeklyTarget(target);
-  return { weekly_target: next, weekly_frequency: next ?? 7 };
+  // Every day and weekly both clear the monthly cadence: exactly one cadence at a time.
+  return { weekly_target: next, weekly_frequency: next ?? 7, monthly_target: null };
 }
 
 /** Positive minutes (max 24h), or null. */
@@ -266,4 +274,199 @@ export function adherenceRate(cards: readonly (WeeklyScorecard | null)[]): numbe
     }
   }
   return total ? Math.round((hit / total) * 100) : null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Monthly cadence ("מעקב חודשי"): calendar months in local time, same history source and the
+// same tier ladder / styles as the weekly scorecard. Stored as bubble_extras.monthly_target.
+// ---------------------------------------------------------------------------------------------
+
+export const MONTHLY_TARGET_OPTIONS = [1, 2, 3, 4] as const;
+export const MONTH_COUNT = 2;
+export const MONTH_LABELS = ["החודש", "חודש שעבר"] as const;
+export const WEEKLY_MODE_LABEL = "שבועי";
+export const MONTHLY_MODE_LABEL = "חודשי";
+export const HEBREW_MONTHS = [
+  "ינואר",
+  "פברואר",
+  "מרץ",
+  "אפריל",
+  "מאי",
+  "יוני",
+  "יולי",
+  "אוגוסט",
+  "ספטמבר",
+  "אוקטובר",
+  "נובמבר",
+  "דצמבר",
+] as const;
+
+export type Cadence = "daily" | "weekly" | "monthly";
+
+/** 1–4 times per calendar month, or null for "not monthly". */
+export function normalizeMonthlyTarget(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const rounded = Math.round(value);
+  return rounded >= 1 && rounded <= 4 ? rounded : null;
+}
+
+/** The monthly quota, or null when the habit is daily / weekly. */
+export function effectiveMonthlyTarget(item: { monthly_target?: number | null }): number | null {
+  return normalizeMonthlyTarget(item.monthly_target);
+}
+
+/** Which of the three modes the unified cadence selector shows. */
+export function habitCadence(item: FrequencySource): Cadence {
+  if (effectiveMonthlyTarget(item) !== null) return "monthly";
+  return effectiveWeeklyTarget(item) !== null ? "weekly" : "daily";
+}
+
+/** "פעם בחודש" / "3 פעמים בחודש". */
+export function monthlyTargetLabel(target: number): string {
+  return target === 1 ? "פעם בחודש" : `${target} פעמים בחודש`;
+}
+
+/**
+ * Patch for the "חודשי" mode: sets the monthly quota (default 1) and clears the weekly one, with
+ * the weekly_frequency column back to 7 so the weekly streak logic stays out of the way.
+ */
+export function monthlyTargetPatch(target: number = 1): {
+  monthly_target: number;
+  weekly_target: null;
+  weekly_frequency: number;
+} {
+  return { monthly_target: normalizeMonthlyTarget(target) ?? 1, weekly_target: null, weekly_frequency: 7 };
+}
+
+/** First day (YYYY-MM-01) of the calendar month containing `key`. */
+export function monthStart(key: string): string {
+  const date = parseDay(key);
+  return localDayKey(new Date(date.getFullYear(), date.getMonth(), 1));
+}
+
+/** Last day of the calendar month containing `key`. */
+export function monthEnd(key: string): string {
+  const date = parseDay(key);
+  return localDayKey(new Date(date.getFullYear(), date.getMonth() + 1, 0));
+}
+
+/** First day of the month `months` calendar months away from the one containing `key`. */
+export function addMonths(key: string, months: number): string {
+  const date = parseDay(key);
+  return localDayKey(new Date(date.getFullYear(), date.getMonth() + months, 1));
+}
+
+/** Hebrew name of the month containing `key` ("נובמבר"). */
+export function hebrewMonthName(key: string): string {
+  return HEBREW_MONTHS[parseDay(key).getMonth()] ?? "";
+}
+
+/** Distinct completed days per calendar month (same day rules as weeklyCounts). */
+export function monthlyCounts(history: readonly string[], today: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const day of new Set(history)) {
+    if (!DAY_KEY.test(day) || day > today) continue;
+    const month = monthStart(day);
+    counts.set(month, (counts.get(month) ?? 0) + 1);
+  }
+  return counts;
+}
+
+export interface MonthStat {
+  /** First day of the month (YYYY-MM-01). */
+  start: string;
+  /** Last day of the month. */
+  end: string;
+  /** Hebrew month name. */
+  name: string;
+  count: number;
+  target: number;
+  /** False only for the current (still open) month. */
+  closed: boolean;
+  /** False when the habit started after this month ended (shown as "הרגל חדש"). */
+  applicable: boolean;
+  tier: WeekTier;
+  ratio: number;
+}
+
+export interface MonthlyScorecard {
+  target: number;
+  /** Exactly two months: [current month, last month]. */
+  months: MonthStat[];
+}
+
+/**
+ * Month color: a simpler 4-step ladder than the weeks (targets are only 1–4): none = stone,
+ * any partial progress = amber ("two"), exactly on target = emerald, above it = teal.
+ */
+export function monthTier(count: number, target: number): WeekTier {
+  const goal = Math.max(1, Math.round(target));
+  const done = Math.max(0, Math.round(count));
+  if (done > goal) return "exceeded";
+  if (done === goal) return "met";
+  return done === 0 ? "zero" : "two";
+}
+
+/** Current calendar month + last month, or null when the habit has no monthly target. */
+export function monthlyScorecard(
+  item: { tracking_history?: readonly string[]; monthly_target?: number | null; created_at?: string },
+  today: string,
+): MonthlyScorecard | null {
+  const target = effectiveMonthlyTarget(item);
+  if (target === null) return null;
+  const counts = monthlyCounts(item.tracking_history ?? [], today);
+  const start = habitStartDay(item);
+  const months: MonthStat[] = Array.from({ length: MONTH_COUNT }, (_, back) => {
+    const first = addMonths(today, -back);
+    const end = monthEnd(first);
+    const count = counts.get(first) ?? 0;
+    return {
+      start: first,
+      end,
+      name: hebrewMonthName(first),
+      count,
+      target,
+      closed: back > 0,
+      applicable: back === 0 || start === null || start <= end,
+      tier: monthTier(count, target),
+      ratio: Math.min(1, count / target),
+    };
+  });
+  return { target, months };
+}
+
+/**
+ * Monthly streak in completions: the current month counts while it can still reach the target,
+ * then every consecutive earlier month that met it (the same shape as the weekly streak).
+ */
+export function monthlyStreak(history: readonly string[], target: number, today: string): number {
+  const goal = normalizeMonthlyTarget(target) ?? 1;
+  const counts = monthlyCounts(history, today);
+  const current = monthStart(today);
+  const currentCount = counts.get(current) ?? 0;
+  const doneToday = history.includes(today);
+  const openDays = Number(monthEnd(today).slice(8)) - Number(today.slice(8)) + (doneToday ? 0 : 1);
+  if (currentCount + openDays < goal) return currentCount;
+  let streak = currentCount;
+  for (let back = 1; ; back += 1) {
+    const count = counts.get(addMonths(today, -back)) ?? 0;
+    if (count < goal) break;
+    streak += count;
+  }
+  return streak;
+}
+
+/** Monthly closed months join the same "met or beat the target" share as weekly ones. */
+export function monthlyAdherence(cards: readonly (MonthlyScorecard | null)[]): { hit: number; total: number } {
+  let hit = 0;
+  let total = 0;
+  for (const card of cards) {
+    if (!card) continue;
+    for (const month of card.months) {
+      if (!month.closed || !month.applicable) continue;
+      total += 1;
+      if (month.count >= month.target) hit += 1;
+    }
+  }
+  return { hit, total };
 }

@@ -12,6 +12,17 @@ import {
   weekTier,
   weeklyScorecard,
   weeklyTargetPatch,
+  addMonths,
+  effectiveMonthlyTarget,
+  habitCadence,
+  monthEnd,
+  monthStart,
+  monthTier,
+  monthlyAdherence,
+  monthlyScorecard,
+  monthlyStreak,
+  monthlyTargetPatch,
+  normalizeMonthlyTarget,
   type WeekTier,
 } from "../src/lib/weeklyTracking.ts";
 import { toBubbleRow } from "../src/lib/rows.ts";
@@ -128,6 +139,61 @@ const TODAY = "2026-11-26";
   check(`toBubbleRow strips extras keys (leaked: ${leaked.join(", ") || "none"})`, leaked.length === 0);
   check("toBubbleRow strips the local extras clock", !("extras_updated_at" in row));
   check("toBubbleRow keeps custom day goals and history", row.target_days === 120 && row.weekly_frequency === 3 && Array.isArray(row.tracking_history));
+}
+
+// Monthly cadence ("מעקב חודשי"): calendar months, local time. TODAY = Thu 2026-11-26.
+{
+  check("month boundaries", monthStart("2026-11-30") === "2026-11-01" && monthEnd("2026-11-01") === "2026-11-30" && monthStart("2026-12-01") === "2026-12-01");
+  check("February / leap-year month end", monthEnd("2028-02-10") === "2028-02-29" && monthEnd("2026-02-10") === "2026-02-28");
+  check("addMonths crosses the year", addMonths("2026-01-15", -1) === "2025-12-01" && addMonths(TODAY, -1) === "2026-10-01");
+  check("monthly target outside 1–4 is ignored", normalizeMonthlyTarget(0) === null && normalizeMonthlyTarget(5) === null && normalizeMonthlyTarget("1") === null && normalizeMonthlyTarget(2) === 2);
+  check(
+    "month tiers: 0/1 stone, 1/2 amber, 1/1 emerald, 2/1 teal",
+    monthTier(0, 1) === "zero" && monthTier(1, 2) === "two" && monthTier(1, 3) === "two" && monthTier(1, 1) === "met" && monthTier(2, 1) === "exceeded",
+  );
+
+  const base = { monthly_target: 1, created_at: "2026-09-01T08:00:00.000Z" };
+  const met = monthlyScorecard({ ...base, tracking_history: ["2026-11-03", "2026-10-31", "2026-11-27"] }, TODAY);
+  check("no monthly target → no month scorecard", monthlyScorecard({ tracking_history: ["2026-11-03"] }, TODAY) === null);
+  check("exactly two months: this month, last month", met?.months.length === 2 && met.months[0]?.start === "2026-11-01" && met.months[1]?.start === "2026-10-01");
+  check("1/1 this month is emerald (future days ignored)", met?.months[0]?.count === 1 && met.months[0].tier === "met");
+  check("Oct 31 lands in last month", met?.months[1]?.count === 1 && met.months[1].closed && met.months[1].applicable);
+  check("Hebrew month names", met?.months[0]?.name === "נובמבר" && met.months[1]?.name === "אוקטובר");
+
+  const missed = monthlyScorecard({ ...base, tracking_history: [] }, TODAY);
+  check("0/1 last month is stone and counts as missed", missed?.months[1]?.tier === "zero" && missed.months[1].applicable);
+  const over = monthlyScorecard({ ...base, tracking_history: ["2026-11-02", "2026-11-20"] }, TODAY);
+  check("2/1 this month is teal", over?.months[0]?.count === 2 && over.months[0].tier === "exceeded");
+
+  const fresh = monthlyScorecard({ monthly_target: 1, created_at: "2026-11-10T09:00:00.000Z", tracking_history: [] }, TODAY);
+  check("grace: habit created this month does not miss last month", fresh?.months[1]?.applicable === false && fresh.months[0]?.applicable === true);
+  const backfilled = monthlyScorecard({ monthly_target: 1, created_at: "2026-11-10T09:00:00.000Z", tracking_history: ["2026-10-20"] }, TODAY);
+  check("grace: older history makes last month applicable", backfilled?.months[1]?.applicable === true && backfilled.months[1].tier === "met");
+
+  const adherence = monthlyAdherence([missed, met, fresh, null]);
+  check("monthly adherence counts closed, applicable months only", adherence.hit === 1 && adherence.total === 2);
+
+  check("monthly streak: Oct + Nov on target = 2", monthlyStreak(["2026-10-05", "2026-11-03"], 1, TODAY) === 2);
+  check("monthly streak: gap month breaks it", monthlyStreak(["2026-09-05", "2026-11-03"], 1, TODAY) === 1);
+  check("monthly streak: open month still reachable keeps last month", monthlyStreak(["2026-10-05"], 1, TODAY) === 1);
+}
+
+// Weekly ↔ monthly are mutually exclusive.
+{
+  const monthly = monthlyTargetPatch();
+  check("חודשי defaults to once a month and clears the weekly quota", monthly.monthly_target === 1 && monthly.weekly_target === null && monthly.weekly_frequency === 7);
+  check("monthly patch clamps to 1–4", monthlyTargetPatch(9).monthly_target === 1 && monthlyTargetPatch(4).monthly_target === 4);
+  const weekly = weeklyTargetPatch(3);
+  check("שבועי clears the monthly target", weekly.monthly_target === null && weekly.weekly_target === 3);
+  const daily = weeklyTargetPatch(null);
+  check("כל יום clears both", daily.monthly_target === null && daily.weekly_target === null && daily.weekly_frequency === 7);
+  const both = { weekly_target: 3, weekly_frequency: 3, monthly_target: 2 };
+  check("monthly wins if both linger (no weekly scorecard)", effectiveWeeklyTarget(both) === null && weeklyScorecard(both, TODAY) === null && habitFrequency(both) === 7);
+  check("cadence modes", habitCadence(both) === "monthly" && habitCadence({ weekly_target: 2 }) === "weekly" && habitCadence({}) === "daily" && habitCadence({ weekly_frequency: 4 }) === "weekly");
+  check("effectiveMonthlyTarget reads extras only", effectiveMonthlyTarget({ monthly_target: 3 }) === 3 && effectiveMonthlyTarget({}) === null);
+  const row = toBubbleRow({ id: "m1", title: "פילטר מזגן", monthly_target: 1, weekly_target: null, tracking_history: [] } as unknown as Bubble) as Record<string, unknown>;
+  check("toBubbleRow strips monthly_target", !("monthly_target" in row) && row.title === "פילטר מזגן");
+  check("monthly_target is a registered extras key", (BUBBLE_EXTRA_KEYS as readonly string[]).includes("monthly_target"));
 }
 
 if (failures) {

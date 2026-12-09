@@ -167,7 +167,7 @@ export function MoveItemsModal({
       <AnimatePresence>
         {open && (
           <motion.div
-            className="fixed inset-0 z-[80] flex items-end justify-center bg-slate-900/35 sm:items-center"
+            className="vv-fixed z-[80] flex items-end justify-center bg-slate-900/35 sm:items-center"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -183,7 +183,7 @@ export function MoveItemsModal({
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: 30, opacity: 0 }}
               transition={{ type: "spring", stiffness: 380, damping: 34 }}
-              className="flex max-h-[85dvh] w-full max-w-md flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl outline-none sm:rounded-3xl"
+              className="flex max-h-[92%] w-full max-w-md flex-col overflow-hidden rounded-t-3xl bg-white shadow-2xl outline-none sm:max-h-[85%] sm:rounded-3xl"
               style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
               onClick={(e) => e.stopPropagation()}
             >

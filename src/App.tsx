@@ -6,6 +6,7 @@ import { FocusHub } from "./components/FocusHub";
 import { PageSwitcher, SwipePager } from "./components/SwipePager";
 import { UndoToast } from "./components/UndoToast";
 import { WorldMap } from "./components/WorldMap";
+import { useMobileKeyboardScroll } from "./lib/useMobileKeyboardScroll";
 import { useApp } from "./state/AppProvider";
 
 // Secondary pages and the editor sheet load on first use to keep startup light on mobile.
@@ -29,6 +30,8 @@ function PageSkeleton() {
 }
 
 export default function App() {
+  // One global soft-keyboard controller: --kb-inset, extra scroll room, field auto-alignment.
+  useMobileKeyboardScroll();
   const {
     page,
     setPage,

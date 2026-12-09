@@ -20,7 +20,7 @@ import { DEFAULT_COLOR_ROLES, DEFAULT_PAGE_LABELS, migrateHubLabel, todayKey } f
 import { asSuccesses } from "./successes";
 import { asDayMap, asSessionLog } from "./tracking";
 import { asActionSteps, asTriangleTypes } from "./triangles";
-import { normalizeDurationMin, normalizeWeeklyTarget } from "./weeklyTracking";
+import { normalizeDurationMin, normalizeMonthlyTarget, normalizeWeeklyTarget } from "./weeklyTracking";
 
 export { toBubbleRow, toCategoryRow, type BubbleRow, type CategoryRow } from "./rows";
 
@@ -164,6 +164,8 @@ export function collectBubbleExtras(bubbles: Bubble[]): Record<string, BubbleExt
     if (typeof bubble.order_index === "number") extras.order_index = bubble.order_index;
     const weeklyTarget = normalizeWeeklyTarget(bubble.weekly_target);
     if (weeklyTarget !== null) extras.weekly_target = weeklyTarget;
+    const monthlyTarget = normalizeMonthlyTarget(bubble.monthly_target);
+    if (monthlyTarget !== null) extras.monthly_target = monthlyTarget;
     if (bubble.habit_topic?.trim()) extras.habit_topic = bubble.habit_topic.trim();
     if (bubble.habit_why?.trim()) extras.habit_why = bubble.habit_why;
     const duration = normalizeDurationMin(bubble.habit_duration_min);
@@ -190,6 +192,7 @@ const EXTRA_DEFAULTS: BubbleExtrasEntry = {
   daily_targets_by_date: {},
   order_index: undefined,
   weekly_target: null,
+  monthly_target: null,
   habit_topic: "",
   habit_why: "",
   habit_duration_min: null,
@@ -254,6 +257,7 @@ function asExtrasEntry(rec: Record<string, unknown>): BubbleExtrasEntry {
       daily_targets_by_date: asDayMap(rec.daily_targets_by_date),
       order_index: typeof rec.order_index === "number" ? rec.order_index : undefined,
       weekly_target: normalizeWeeklyTarget(rec.weekly_target),
+      monthly_target: normalizeMonthlyTarget(rec.monthly_target),
       habit_topic: typeof rec.habit_topic === "string" ? rec.habit_topic.trim().slice(0, 40) : "",
       habit_why: typeof rec.habit_why === "string" ? rec.habit_why.slice(0, 2000) : "",
       habit_duration_min: normalizeDurationMin(rec.habit_duration_min),

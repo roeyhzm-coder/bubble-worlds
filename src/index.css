@@ -73,6 +73,7 @@ textarea {
   .scroll-clear {
     padding-bottom: calc(9rem + env(safe-area-inset-bottom, 0px));
     overscroll-behavior-y: contain;
+    scroll-padding-bottom: calc(var(--kb-inset, 0px) + 2rem);
     -webkit-overflow-scrolling: touch;
     scroll-behavior: smooth;
   }
@@ -82,9 +83,37 @@ textarea {
     bottom: calc(4.25rem + env(safe-area-inset-bottom, 0px));
   }
 
+  /*
+   * Keyboard up (useMobileKeyboardScroll sets --kb-inset + data-kb-open on <html>): the list
+   * gets the keyboard's height + 2rem of extra room, so its last rows can scroll above it.
+   */
+  html[data-kb-open] .scroll-clear {
+    padding-bottom: calc(9rem + var(--kb-inset, 0px) + 2rem + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Any other scroller the keyboard overlaps (added/removed by useMobileKeyboardScroll). */
+  .kb-pad::after {
+    content: "";
+    display: block;
+    flex: none;
+    height: calc(var(--kb-inset, 0px) + 2rem);
+  }
+
+  /* Overlay sized to the visible band (above the keyboard) instead of the full layout viewport. */
+  .vv-fixed {
+    position: fixed;
+    inset: auto 0 auto 0;
+    top: var(--vv-top, 0px);
+    height: var(--vv-height, 100dvh);
+  }
+
   @media (min-width: 640px) {
     .scroll-clear {
       padding-bottom: calc(4rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    html[data-kb-open] .scroll-clear {
+      padding-bottom: calc(4rem + var(--kb-inset, 0px) + 2rem + env(safe-area-inset-bottom, 0px));
     }
 
     .fab-bottom {
