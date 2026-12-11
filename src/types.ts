@@ -223,7 +223,7 @@ export interface BacklogSetting {
 
 export type OneThingBucket = "personal" | "professional";
 
-/** "הדבר האחד של השבוע" plus the weekly-planning clock. */
+/** Legacy "הדבר האחד של השבוע" (retired): parsed and preserved only, never shown. */
 export interface OneThingWeeklyFocus {
   text: string;
   /** Which world this week's focus serves (optional). */
@@ -245,8 +245,8 @@ export interface OneThingWorldEntry {
   activeOneThing: string;
   /** Optional link to a sub-world / item of this world in bw_bubbles. */
   activeBubbleId?: string | null;
-  /** "הצעד הקטן עכשיו". */
-  smallFocus: string;
+  /** Legacy "הצעד הקטן עכשיו" (retired from the UI); kept when an older payload has it. */
+  smallFocus?: string;
   /** Deep-review cadence in days. */
   intervalDays: number;
   lastReviewedAt?: number | null;
@@ -258,7 +258,8 @@ export interface OneThingWorldEntry {
 
 /** The `one_thing` app setting. */
 export interface OneThingState {
-  weeklyFocus: OneThingWeeklyFocus;
+  /** Legacy weekly focus (retired from the UI); carried untouched when an older payload has it. */
+  weeklyFocus?: OneThingWeeklyFocus;
   /** ms when the initial 6-world setup was completed (review dates were staggered then). */
   setupCompletedAt?: number | null;
   worlds: Record<string, OneThingWorldEntry>;

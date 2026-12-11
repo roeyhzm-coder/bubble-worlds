@@ -1,25 +1,22 @@
 // Build-time checks for "🎯 הדבר האחד" (run by `npm run build` before bundling).
-// Node strips the types; only oneThing.ts and daily.ts are loaded (no other runtime imports).
+// Node strips the types; oneThing.ts has no runtime imports.
 import {
+  BUCKET_INTERVAL,
   DAY_MS,
-  addTextToDailyDate,
   asOneThing,
   completeSetup,
   computeStaggeredSchedule,
   createDefaultOneThingState,
   getDueQueue,
   hasOneThingAlert,
-  markWeeklyPlanned,
+  isWorldFilled,
   markWorldReviewed,
   mergeOneThingState,
   orderedWorldIds,
-  patchWeekly,
   patchWorld,
-  weeklyFromWorld,
+  restagger,
   withCategories,
 } from "../src/lib/oneThing.ts";
-import { DAILY_SLOT_COUNT, dateTasks, emptyDailyTask } from "../src/lib/daily.ts";
-import type { DailyTask } from "../src/types.ts";
 
 let failures = 0;
 function check(name: string, condition: boolean, detail = ""): void {
@@ -49,27 +46,37 @@ check(
 );
 const fresh = createDefaultOneThingState(categories);
 check("6 default worlds", Object.keys(fresh.worlds).length === 6);
+check("new state has no weekly focus", fresh.weeklyFocus === undefined);
+check("new worlds have no small step", Object.values(fresh.worlds).every((w) => w.smallFocus === undefined));
 check("personal default 60d", ["cat-health", "cat-mind", "cat-relationships", "cat-experiences"].every((id) => fresh.worlds[id].bucket === "personal" && fresh.worlds[id].intervalDays === 60));
 check("professional default 90d", ["cat-career", "cat-finance"].every((id) => fresh.worlds[id].bucket === "professional" && fresh.worlds[id].intervalDays === 90));
 check("user-added world gets an entry", Boolean(withCategories(fresh, [...categories, { id: "cat-new", order_index: 9 }]).worlds["cat-new"]));
+
+// ---------- filled ----------
+check("filled by big picture", isWorldFilled(patchWorld(fresh, "cat-health", { bigPicture: "x" }, NOW).worlds["cat-health"]));
+check("filled by active domino", isWorldFilled(patchWorld(fresh, "cat-health", { activeOneThing: "x" }, NOW).worlds["cat-health"]));
+check("legacy small step alone does not count", !isWorldFilled({ ...fresh.worlds["cat-health"], smallFocus: "x" }));
 
 // ---------- stagger ----------
 const staggered = computeStaggeredSchedule(NOW, fresh.worlds, order);
 const offsets = Object.fromEntries(order.map((id) => [id, day(staggered[id].nextReviewAt ?? 0)]));
 check("personal 15/30/45/60", [offsets["cat-health"], offsets["cat-mind"], offsets["cat-relationships"], offsets["cat-experiences"]].join() === "15,30,45,60", JSON.stringify(offsets));
 check("professional 22/67", [offsets["cat-career"], offsets["cat-finance"]].join() === "22,67", JSON.stringify(offsets));
-check("personal 15 days apart", offsets["cat-mind"] - offsets["cat-health"] === 15 && offsets["cat-experiences"] - offsets["cat-relationships"] === 15);
-check("professional 45 days apart", offsets["cat-finance"] - offsets["cat-career"] === 45);
 check("no same-day collisions", new Set(Object.values(offsets)).size === 6);
+const allPersonal = Object.fromEntries(order.map((id) => [id, { ...fresh.worlds[id], bucket: "personal" as const, intervalDays: 60 }]));
+const crowded = computeStaggeredSchedule(NOW, allPersonal, order);
+check("no collisions even with 6 worlds in one bucket", new Set(order.map((id) => day(crowded[id].nextReviewAt ?? 0))).size === 6);
 const setUp = completeSetup(fresh, order, NOW);
 check("setup stamps setupCompletedAt", setUp.setupCompletedAt === NOW);
 check("setup staggers", setUp.worlds["cat-health"].nextReviewAt === NOW + 15 * DAY_MS);
+const re = restagger(markWorldReviewed(setUp, "cat-health", NOW + DAY_MS), order, NOW + 10 * DAY_MS);
+check("restagger re-spreads from the new day", re.worlds["cat-health"].nextReviewAt === NOW + 25 * DAY_MS && re.setupCompletedAt === NOW);
 
 // ---------- mark reviewed ----------
 const reviewAt = NOW + 15 * DAY_MS;
 const reviewed = markWorldReviewed(setUp, "cat-health", reviewAt);
 check("review advances by intervalDays (60)", reviewed.worlds["cat-health"].nextReviewAt === reviewAt + 60 * DAY_MS);
-check("review stamps lastReviewedAt", reviewed.worlds["cat-health"].lastReviewedAt === reviewAt);
+check("review stamps lastReviewedAt + updatedAt", reviewed.worlds["cat-health"].lastReviewedAt === reviewAt && reviewed.worlds["cat-health"].updatedAt === reviewAt);
 const reviewedPro = markWorldReviewed(setUp, "cat-career", reviewAt);
 check("review advances by intervalDays (90)", reviewedPro.worlds["cat-career"].nextReviewAt === reviewAt + 90 * DAY_MS);
 check(
@@ -79,73 +86,71 @@ check(
 const custom = markWorldReviewed(patchWorld(setUp, "cat-mind", { intervalDays: 45 }, NOW), "cat-mind", reviewAt);
 check("custom cadence honoured", custom.worlds["cat-mind"].nextReviewAt === reviewAt + 45 * DAY_MS);
 
+// ---------- bucket switch ----------
+const toPro = patchWorld(setUp, "cat-health", { bucket: "professional" }, NOW + 1);
+check("bucket switch moves a default cadence to the new bucket", toPro.worlds["cat-health"].intervalDays === BUCKET_INTERVAL.professional);
+const customized = patchWorld(patchWorld(setUp, "cat-health", { intervalDays: 30 }, NOW), "cat-health", { bucket: "professional" }, NOW + 1);
+check("bucket switch keeps a customized cadence", customized.worlds["cat-health"].intervalDays === 30);
+check("patch stamps only that world", toPro.worlds["cat-health"].updatedAt === NOW + 1 && toPro.worlds["cat-mind"] === setUp.worlds["cat-mind"]);
+
 // ---------- merge ----------
 const base = setUp;
-const phone = patchWorld(base, "cat-health", { smallFocus: "phone edit" }, NOW + 1000);
-const desktop = patchWorld(patchWeekly(base, { text: "desktop weekly" }, NOW + 2000), "cat-career", { bigPicture: "desktop edit" }, NOW + 2000);
+const phone = patchWorld(base, "cat-health", { bigPicture: "phone big picture" }, NOW + 1000);
+const desktop = patchWorld(base, "cat-career", { activeOneThing: "desktop domino" }, NOW + 2000);
 const m1 = mergeOneThingState(phone, desktop);
 const m2 = mergeOneThingState(desktop, phone);
-check("merge keeps phone's health edit", m1?.worlds["cat-health"].smallFocus === "phone edit" && m2?.worlds["cat-health"].smallFocus === "phone edit");
-check("merge keeps desktop's career edit", m1?.worlds["cat-career"].bigPicture === "desktop edit" && m2?.worlds["cat-career"].bigPicture === "desktop edit");
-check("merge weeklyFocus newest wins", m1?.weeklyFocus.text === "desktop weekly" && m2?.weeklyFocus.text === "desktop weekly");
-const older = patchWorld(base, "cat-health", { smallFocus: "older" }, NOW + 500);
-check("merge: older edit loses either side", mergeOneThingState(older, phone)?.worlds["cat-health"].smallFocus === "phone edit" && mergeOneThingState(phone, older)?.worlds["cat-health"].smallFocus === "phone edit");
+check("merge keeps phone's bigPicture", m1?.worlds["cat-health"].bigPicture === "phone big picture" && m2?.worlds["cat-health"].bigPicture === "phone big picture");
+check("merge keeps desktop's activeOneThing", m1?.worlds["cat-career"].activeOneThing === "desktop domino" && m2?.worlds["cat-career"].activeOneThing === "desktop domino");
+const older = patchWorld(base, "cat-health", { bigPicture: "older" }, NOW + 500);
+check("merge: older edit loses either side", mergeOneThingState(older, phone)?.worlds["cat-health"].bigPicture === "phone big picture" && mergeOneThingState(phone, older)?.worlds["cat-health"].bigPicture === "phone big picture");
 check("merge: setupCompletedAt newest non-null", mergeOneThingState({ ...base, setupCompletedAt: null }, { ...base, setupCompletedAt: NOW + 5 })?.setupCompletedAt === NOW + 5);
 check("merge: union of world keys", Boolean(mergeOneThingState(fresh, withCategories(fresh, [...categories, { id: "cat-x", order_index: 7 }]))?.worlds["cat-x"]));
 check("merge: missing side keeps the other", mergeOneThingState(undefined, base) === base && mergeOneThingState(base, undefined) === base);
+check("merge: no weekly focus invented", mergeOneThingState(phone, desktop)?.weeklyFocus === undefined);
 
-// ---------- parse ----------
-const roundTrip = asOneThing(JSON.stringify(m1));
-check("parse round-trip", JSON.stringify(roundTrip) === JSON.stringify(m1));
+// ---------- legacy payloads (weeklyFocus / smallFocus) ----------
+const legacyRaw = {
+  weeklyFocus: { text: "old weekly", sourceCategoryId: "cat-mind", lastPlannedAt: NOW - 30 * DAY_MS, weeklyIntervalDays: 7, updatedAt: NOW - 10 },
+  setupCompletedAt: NOW - DAY_MS,
+  worlds: {
+    "cat-health": { categoryId: "cat-health", bucket: "personal", bigPicture: "legacy big", activeOneThing: "legacy one", smallFocus: "legacy step", intervalDays: 60, nextReviewAt: NOW + 5 * DAY_MS, updatedAt: NOW - 10 },
+    "cat-mind": { smallFocus: 3 },
+    bad: "nope",
+  },
+};
+const legacy = asOneThing(JSON.stringify(legacyRaw));
+check("legacy parses", Boolean(legacy));
+check("legacy weeklyFocus preserved", legacy?.weeklyFocus?.text === "old weekly" && legacy?.weeklyFocus?.updatedAt === NOW - 10);
+check("legacy smallFocus preserved", legacy?.worlds["cat-health"].smallFocus === "legacy step" && legacy?.worlds["cat-health"].bigPicture === "legacy big");
+check("legacy bad fields tolerated per world", Boolean(legacy?.worlds["cat-mind"]) && legacy?.worlds["cat-mind"].smallFocus === undefined && !legacy?.worlds.bad);
+check("legacy round-trip stable", JSON.stringify(asOneThing(JSON.stringify(legacy))) === JSON.stringify(legacy));
+if (legacy) {
+  const edited = patchWorld(legacy, "cat-health", { bigPicture: "new big" }, NOW);
+  const mergedLegacy = mergeOneThingState(edited, legacy);
+  check("legacy merge: new edit wins, legacy fields kept", mergedLegacy?.worlds["cat-health"].bigPicture === "new big" && mergedLegacy?.worlds["cat-health"].smallFocus === "legacy step");
+  check("legacy merge: weeklyFocus carried from either side", mergeOneThingState(fresh, legacy)?.weeklyFocus?.text === "old weekly" && mergeOneThingState(legacy, fresh)?.weeklyFocus?.text === "old weekly");
+  check("legacy weekly clock never alerts", !hasOneThingAlert(legacy, categories, NOW));
+}
 check("parse garbage = unset", asOneThing("{oops") === undefined && asOneThing(42) === undefined);
-const partial = asOneThing({ weeklyFocus: { text: "x" }, worlds: { "cat-health": { smallFocus: 3 }, bad: "nope" } });
-check("parse tolerant per world", partial?.worlds["cat-health"].smallFocus === "" && !partial?.worlds.bad && partial?.weeklyFocus.weeklyIntervalDays === 7);
 
-// ---------- due queue ----------
+// ---------- due queue & alert ----------
 const q0 = getDueQueue(undefined, categories, NOW);
-check("never planned = weekly due", q0.isWeeklyDue && !q0.setupDone && q0.filledCount === 0 && q0.worldCount === 6);
-check("alert before anything is planned", hasOneThingAlert(undefined, categories, NOW));
-const planned = markWeeklyPlanned(setUp, NOW);
-const q1 = getDueQueue(planned, categories, NOW + 6 * DAY_MS);
-check("6 days after planning: not due, 1 day left", !q1.isWeeklyDue && q1.weeklyDaysLeft === 1, JSON.stringify(q1));
-const q2 = getDueQueue(planned, categories, NOW + 7 * DAY_MS);
-check("7 days after planning: weekly due", q2.isWeeklyDue);
+check("fresh: setup pending", !q0.setupDone && q0.filledCount === 0 && q0.worldCount === 6);
+check("alert while setup is pending", hasOneThingAlert(undefined, categories, NOW));
+check("alert while setup is pending (filled worlds)", hasOneThingAlert(patchWorld(fresh, "cat-health", { bigPicture: "x" }, NOW), categories, NOW));
+check("no alert right after setup", !hasOneThingAlert(setUp, categories, NOW));
+check("no alert 7/14 days after setup (no weekly timer)", !hasOneThingAlert(setUp, categories, NOW + 7 * DAY_MS) && !hasOneThingAlert(setUp, categories, NOW + 14 * DAY_MS));
+const q1 = getDueQueue(setUp, categories, NOW + 6 * DAY_MS);
 check("caught up: next upcoming is health, 9 days left", q1.dueWorlds.length === 0 && q1.nextUpcomingWorld?.categoryId === "cat-health" && q1.nextUpcomingWorld.daysLeft === 9, JSON.stringify(q1.nextUpcomingWorld));
-check("no alert when caught up", !hasOneThingAlert(planned, categories, NOW + 6 * DAY_MS));
+check("alert exactly when the first review comes due", hasOneThingAlert(setUp, categories, NOW + 15 * DAY_MS) && !hasOneThingAlert(setUp, categories, NOW + 15 * DAY_MS - 1));
 const later = NOW + 40 * DAY_MS;
-const q3 = getDueQueue(markWeeklyPlanned(setUp, later), categories, later);
+const q3 = getDueQueue(setUp, categories, later);
 check("40d: health, career, mind due", q3.dueWorlds.map((w) => w.categoryId).join() === "cat-health,cat-career,cat-mind", q3.dueWorlds.map((w) => w.categoryId).join());
 check("most overdue first (health 25d)", q3.dueWorlds[0].overdueDays === 25);
 check("nothing upcoming reported while a world is due", q3.nextUpcomingWorld === null);
-check("alert when a world is due", hasOneThingAlert(markWeeklyPlanned(setUp, later), categories, later));
+const afterReview = markWorldReviewed(markWorldReviewed(markWorldReviewed(setUp, "cat-health", later), "cat-career", later), "cat-mind", later);
+check("reviewing the due worlds clears the alert", !hasOneThingAlert(afterReview, categories, later));
 check("deleted category is ignored by the queue", getDueQueue(setUp, categories.filter((c) => c.id !== "cat-health"), later).dueWorlds[0]?.categoryId === "cat-career");
-
-// ---------- weekly from world ----------
-const fromWorld = weeklyFromWorld(patchWorld(setUp, "cat-mind", { smallFocus: "  לקרוא 10 דקות  " }, NOW), "cat-mind", NOW + 1);
-check("weekly from world copies small step + source", fromWorld.weeklyFocus.text === "לקרוא 10 דקות" && fromWorld.weeklyFocus.sourceCategoryId === "cat-mind" && fromWorld.weeklyFocus.updatedAt === NOW + 1);
-check("weekly from empty small step is a no-op", weeklyFromWorld(setUp, "cat-mind", NOW) === setUp);
-
-// ---------- send to daily (6-slot limit) ----------
-const DATE = "2026-12-11";
-const slots = (filled: number): DailyTask[] =>
-  Array.from({ length: DAILY_SLOT_COUNT }, (_, i) => ({
-    ...emptyDailyTask(DATE, i),
-    id: `t${i}`,
-    ...(i < filled ? { text: `task ${i}` } : {}),
-  }));
-const sent = addTextToDailyDate(slots(2), DATE, "  הדבר האחד  ", { important: true, now: NOW, taskId: "focus" });
-check("send fills the first empty slot", sent.ok && dateTasks(sent.dailyTasks, DATE).find((t) => t.id === "focus")?.order_index === 2);
-check("send keeps 6 rows", sent.ok && dateTasks(sent.dailyTasks, DATE).length === DAILY_SLOT_COUNT);
-check("send marks important + trims", sent.ok && sent.dailyTasks.some((t) => t.id === "focus" && t.is_important === true && t.text === "הדבר האחד"));
-const full = addTextToDailyDate(slots(6), DATE, "x", { now: NOW });
-check("full day refuses (6-slot limit)", !full.ok && full.reason === "full");
-check("empty text refused", (() => { const r = addTextToDailyDate(slots(0), DATE, "   "); return !r.ok && r.reason === "empty"; })());
-if (sent.ok) {
-  const again = addTextToDailyDate(sent.dailyTasks, DATE, "הדבר האחד", { now: NOW });
-  check("same open task not added twice", !again.ok && again.reason === "duplicate");
-}
-const emptyDay = addTextToDailyDate([], DATE, "focus", { now: NOW, taskId: "solo" });
-check("unpadded day: becomes slot #1", emptyDay.ok && emptyDay.dailyTasks.length === 1 && emptyDay.dailyTasks[0].order_index === 0);
 
 if (failures) {
   console.error(`verify-one-thing: ${failures} check(s) failed`);

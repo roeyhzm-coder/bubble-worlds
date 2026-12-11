@@ -388,7 +388,7 @@ function readOneThing(value: unknown): OneThingState | undefined {
 let oneThingChain: Promise<unknown> = Promise.resolve();
 
 /**
- * Fetch-before-write for one_thing: weeklyFocus and each world merge by their own updatedAt, so
+ * Fetch-before-write for one_thing: each world (and any legacy weeklyFocus) merges by its own updatedAt, so
  * edits to different worlds on two devices never overwrite each other. Writes are serialized and
  * skipped when the read fails or nothing changed.
  */

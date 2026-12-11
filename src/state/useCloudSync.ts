@@ -49,7 +49,9 @@ function stampForForcePush(snapshot: AppSnapshot, now: number): AppSnapshot {
       ? {
           oneThing: {
             ...snapshot.oneThing,
-            weeklyFocus: { ...snapshot.oneThing.weeklyFocus, updatedAt: now },
+            ...(snapshot.oneThing.weeklyFocus
+              ? { weeklyFocus: { ...snapshot.oneThing.weeklyFocus, updatedAt: now } }
+              : {}),
             worlds: Object.fromEntries(
               Object.entries(snapshot.oneThing.worlds).map(([id, entry]) => [id, { ...entry, updatedAt: now }]),
             ),
