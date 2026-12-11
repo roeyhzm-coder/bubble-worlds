@@ -11,9 +11,7 @@ import { useApp } from "./state/AppProvider";
 
 // Secondary pages and the editor sheet load on first use to keep startup light on mobile.
 const Successes = lazy(() => import("./components/Successes").then((m) => ({ default: m.Successes })));
-const TriangleStudio = lazy(() =>
-  import("./components/TriangleStudio").then((m) => ({ default: m.TriangleStudio })),
-);
+const OneThingTab = lazy(() => import("./components/OneThingTab").then((m) => ({ default: m.OneThingTab })));
 const EditDrawer = lazy(() => import("./components/EditDrawer").then((m) => ({ default: m.EditDrawer })));
 
 const LAZY_PAGES = new Set([3, 4]);
@@ -37,7 +35,6 @@ export default function App() {
     setPage,
     cloud,
     requestCreate,
-    addTriangleType,
     addDailyTask,
     syncing,
     lastPush,
@@ -168,20 +165,19 @@ export default function App() {
         <DailyTasks />
         <FocusHub />
         {lazyPage(3, <Successes />)}
-        {lazyPage(4, <TriangleStudio />)}
+        {lazyPage(4, <OneThingTab />)}
       </SwipePager>
 
-      {page !== 2 && page !== 3 && (
+      {page !== 2 && page !== 3 && page !== 4 && (
         <button
           type="button"
           onClick={() => {
             if (page === 1) addDailyTask();
-            else if (page === 4) addTriangleType();
             else requestCreate();
           }}
           className="fab-bottom fixed end-4 z-50 sm:end-6 grid h-14 w-14 place-items-center rounded-full bg-gradient-to-br from-slate-800 to-slate-950 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_12px_26px_-10px_rgba(79,70,229,0.55)] active:scale-95"
-          aria-label={page === 1 ? "הוספת משימה" : page === 4 ? "הוספת סוג משולש" : "הוספה"}
-          title={page === 1 ? "הוספת משימה" : page === 4 ? "הוספת סוג משולש" : "הוספה"}
+          aria-label={page === 1 ? "הוספת משימה" : "הוספה"}
+          title={page === 1 ? "הוספת משימה" : "הוספה"}
         >
           <Plus size={24} />
         </button>

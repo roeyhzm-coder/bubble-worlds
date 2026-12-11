@@ -39,6 +39,7 @@ export const DEFAULT_PAGE_LABELS: PageLabels = {
   daily: "משימות יומיות",
   successes: "הצלחות",
   studio: "ניהול משולשים",
+  oneThing: "הדבר האחד",
 };
 
 /** The hub tab was renamed; only the untouched old default is replaced, custom names stay. */
@@ -114,7 +115,8 @@ export function mergeSeed(snapshot: AppSnapshot): AppSnapshot {
     deletedIds: [...deleted],
     ...(snapshot.habitTopics ? { habitTopics: snapshot.habitTopics } : {}),
     ...(snapshot.backlog ? { backlog: snapshot.backlog } : {}),
-    ...(snapshot.hierarchyEpoch ? { hierarchyEpoch: snapshot.hierarchyEpoch } : {}),
+    ...(snapshot.oneThing ? { oneThing: snapshot.oneThing } : {}),
+    ...(snapshot.hierarchyEpoch ?{ hierarchyEpoch: snapshot.hierarchyEpoch } : {}),
   };
 }
 

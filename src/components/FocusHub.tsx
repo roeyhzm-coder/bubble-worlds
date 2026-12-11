@@ -17,6 +17,8 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { HabitAIExportModal } from "./HabitAIExportModal";
 import { MonthlyPills, WeeklyPills } from "./HabitProfile";
 import { HabitTopicsModal } from "./HabitTopicsModal";
+import { TriangleStudio } from "./TriangleStudio";
+import { ViewportModal } from "./ViewportModal";
 import { ReorderButtons } from "./ReorderButtons";
 import {
   CompletionBar,
@@ -57,6 +59,7 @@ export function FocusHub() {
   const [view, setView] = useState<HubView>("type");
   const [topicsOpen, setTopicsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [studioOpen, setStudioOpen] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
   // Every group and time-of-day sub-group starts collapsed; only explicitly opened keys live here.
@@ -280,6 +283,15 @@ export function FocusHub() {
         </button>
         <button
           type="button"
+          onClick={() => setStudioOpen(true)}
+          aria-haspopup="dialog"
+          className="inline-flex h-8 items-center gap-1 rounded-full border border-slate-200 bg-white/80 px-2.5 text-[11px] font-extrabold text-slate-600 hover:bg-white"
+        >
+          <span aria-hidden="true">⚙️</span>
+          משולשים
+        </button>
+        <button
+          type="button"
           onClick={() => setExportOpen(true)}
           className="inline-flex h-8 items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2.5 text-[11px] font-extrabold text-violet-700 hover:bg-violet-100"
         >
@@ -481,6 +493,14 @@ export function FocusHub() {
       <HubDeleteDialog id={pendingDelete} onClose={() => setPendingDelete(null)} />
       <HabitTopicsModal open={topicsOpen} onClose={() => setTopicsOpen(false)} />
       <HabitAIExportModal open={exportOpen} onClose={() => setExportOpen(false)} />
+      <ViewportModal
+        open={studioOpen}
+        onClose={() => setStudioOpen(false)}
+        titleId="triangle-studio-title"
+        title={<>⚙️ {snapshot.pageLabels.studio}</>}
+      >
+        <TriangleStudio embedded />
+      </ViewportModal>
     </section>
   );
 }

@@ -8,7 +8,8 @@ import { templateLabel } from "./ItemTools";
 
 const TEMPLATES: ToolTemplate[] = ["tracking", "multi_daily", "action", "thought", "counter"];
 
-export function TriangleStudio() {
+/** `embedded`: rendered inside the FocusHub dialog (the dialog supplies the title and scrolling). */
+export function TriangleStudio({ embedded = false }: { embedded?: boolean }) {
   const {
     snapshot,
     addTriangleType,
@@ -21,12 +22,14 @@ export function TriangleStudio() {
   const types = snapshot.triangleTypes.slice().sort((a, b) => a.order_index - b.order_index);
 
   return (
-    <section className="flex h-full min-w-0 flex-col overflow-x-hidden">
-      <div className="flex items-start justify-between gap-2 px-3 pb-2">
+    <section className={embedded ? "min-w-0" : "flex h-full min-w-0 flex-col overflow-x-hidden"}>
+      <div className={`flex items-start justify-between gap-2 pb-2 ${embedded ? "" : "px-3"}`}>
         <div>
-          <div className="text-[15px] font-extrabold text-slate-800">
-            {snapshot.pageLabels.studio}
-          </div>
+          {!embedded && (
+            <div className="text-[15px] font-extrabold text-slate-800">
+              {snapshot.pageLabels.studio}
+            </div>
+          )}
           <div className="text-[11px] text-slate-400">שם, צבע ותבנית כלים לכל סוג</div>
         </div>
         {openId && (
@@ -40,7 +43,11 @@ export function TriangleStudio() {
         )}
       </div>
 
-      <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden px-3 scroll-clear no-scrollbar">
+      <div
+        className={
+          embedded ? "space-y-2" : "min-h-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden px-3 scroll-clear no-scrollbar"
+        }
+      >
         {types.map((type, index) => {
           const open = openId === type.id;
           const count = snapshot.bubbles.filter((item) => item.triangle_id === type.id).length;

@@ -3,6 +3,7 @@ import { mergeDailyTasks } from "./daily";
 import { EMPTY_SNAPSHOT, STORAGE_KEY, mergeSeed } from "./defaults";
 import { asBacklog, mergeBacklogTasks } from "./backlog";
 import { asHabitTopics, mergeHabitTopics } from "./habitTopics";
+import { asOneThing, mergeOneThingState } from "./oneThing";
 import { mergeSuccesses } from "./successes";
 
 export function loadLocal(): AppSnapshot {
@@ -22,6 +23,8 @@ export function loadLocal(): AppSnapshot {
       deletedIds: Array.isArray(parsed.deletedIds) ? parsed.deletedIds : [],
       habitTopics: asHabitTopics(parsed.habitTopics),
       backlog: safeBacklog(parsed.backlog),
+      oneThing: safeOneThing(parsed.oneThing),
+      ...(typeof parsed.hierarchyEpoch === "string" ? { hierarchyEpoch: parsed.hierarchyEpoch } : {}),
     });
   } catch {
     // Keep the unreadable payload instead of letting the next save overwrite it.
@@ -39,6 +42,15 @@ export function loadLocal(): AppSnapshot {
 function safeBacklog(value: unknown) {
   try {
     return asBacklog(value);
+  } catch {
+    return undefined;
+  }
+}
+
+/** A corrupt local one_thing copy falls back to "unset" (the cloud copy then fills it). */
+function safeOneThing(value: unknown) {
+  try {
+    return asOneThing(value);
   } catch {
     return undefined;
   }
@@ -170,6 +182,7 @@ export function mergeSnapshots(
     deletedIds: [...deleted],
     habitTopics: mergeHabitTopics(local.habitTopics, remote.habitTopics, prefer),
     backlog: mergeBacklogTasks(local.backlog, remote.backlog),
+    oneThing: mergeOneThingState(local.oneThing, remote.oneThing),
     hierarchyEpoch: newerEpoch(local.hierarchyEpoch, remote.hierarchyEpoch),
   });
 }

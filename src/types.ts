@@ -158,7 +158,10 @@ export interface PageLabels {
   hub: string;
   daily: string;
   successes: string;
+  /** Kept for the triangle studio dialog title (the studio left the tab bar). */
   studio: string;
+  /** 5th tab: "🎯 הדבר האחד". */
+  oneThing: string;
 }
 
 export type SuccessSource = "bubble" | "daily" | "manual";
@@ -218,6 +221,49 @@ export interface BacklogSetting {
   deleted_ids: string[];
 }
 
+export type OneThingBucket = "personal" | "professional";
+
+/** "הדבר האחד של השבוע" plus the weekly-planning clock. */
+export interface OneThingWeeklyFocus {
+  text: string;
+  /** Which world this week's focus serves (optional). */
+  sourceCategoryId?: string | null;
+  /** ms of the last 20-minute weekly planning session. */
+  lastPlannedAt?: number | null;
+  weeklyIntervalDays: number;
+  /** ms of the last edit; the newer copy wins a cloud merge. */
+  updatedAt: number;
+}
+
+/** One world's compass, keyed by the real `bw_categories` id. */
+export interface OneThingWorldEntry {
+  categoryId: string;
+  bucket: OneThingBucket;
+  /** "תמונה גדולה": the long-term compass. */
+  bigPicture: string;
+  /** "הדבר האחד של התקופה": the single active domino. */
+  activeOneThing: string;
+  /** Optional link to a sub-world / item of this world in bw_bubbles. */
+  activeBubbleId?: string | null;
+  /** "הצעד הקטן עכשיו". */
+  smallFocus: string;
+  /** Deep-review cadence in days. */
+  intervalDays: number;
+  lastReviewedAt?: number | null;
+  /** Explicit next deep review (ms), so staggered dates need no fake past reviews. */
+  nextReviewAt?: number | null;
+  /** ms of the last edit; each world merges independently by this clock. */
+  updatedAt: number;
+}
+
+/** The `one_thing` app setting. */
+export interface OneThingState {
+  weeklyFocus: OneThingWeeklyFocus;
+  /** ms when the initial 6-world setup was completed (review dates were staggered then). */
+  setupCompletedAt?: number | null;
+  worlds: Record<string, OneThingWorldEntry>;
+}
+
 export interface AppSnapshot {
   categories: Category[];
   bubbles: Bubble[];
@@ -232,6 +278,8 @@ export interface AppSnapshot {
   habitTopics?: HabitTopicsSetting;
   /** Absent until the first backlog item is added on any device. */
   backlog?: BacklogSetting;
+  /** "🎯 הדבר האחד" focus system (`one_thing` app setting); absent until first edited. */
+  oneThing?: OneThingState;
   /**
    * Version tag of the world/sub-world structure (`hierarchy_epoch` app setting). Written only by
    * one-off cloud reorganizations; a device whose tag differs adopts the cloud structure once.

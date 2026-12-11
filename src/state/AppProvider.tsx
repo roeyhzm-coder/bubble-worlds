@@ -8,6 +8,7 @@ import { useCloudSync, type CloudSync } from "./useCloudSync";
 import { useDailyTasksState, type DailyTasksState } from "./useDailyTasksState";
 import { useHabitTopicsState, type HabitTopicsState } from "./useHabitTopicsState";
 import { useNavigationState, type NavigationState } from "./useNavigationState";
+import { useOneThingState, type OneThingStateApi } from "./useOneThingState";
 import { useSuccessesState, type SuccessesState } from "./useSuccessesState";
 import { useUndoStack, type UndoStack } from "./useUndoStack";
 
@@ -20,6 +21,7 @@ export type AppContextValue = { snapshot: AppSnapshot } & Omit<NavigationState, 
   AppearanceState &
   DailyTasksState &
   BacklogState &
+  OneThingStateApi &
   SuccessesState &
   HabitTopicsState &
   CloudSync &
@@ -36,6 +38,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const appearance = useAppearanceState(store, bubbles.updateBubble);
   const daily = useDailyTasksState(store, undo);
   const backlog = useBacklogState(store);
+  const oneThing = useOneThingState(store);
   const successes = useSuccessesState(store, bubbles.updateBubble, undo);
   const topics = useHabitTopicsState(store);
 
@@ -49,12 +52,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
       ...appearance,
       ...daily,
       ...backlog,
+      ...oneThing,
       ...successes,
       ...topics,
       ...cloud,
       ...undoApi,
     };
-  }, [appearance, backlog, bubbles, cloud, daily, nav, store.snapshot, successes, topics, undo]);
+  }, [appearance, backlog, bubbles, cloud, daily, nav, oneThing, store.snapshot, successes, topics, undo]);
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

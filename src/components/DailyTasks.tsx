@@ -23,7 +23,9 @@ export function DailyTasks() {
     setDailyViewDate,
     moveDailyTask,
     reorderDailyTasks,
+    setPage,
   } = useApp();
+  const weeklyFocus = snapshot.oneThing?.weeklyFocus.text.trim() ?? "";
   const [showArchive, setShowArchive] = useState(false);
   const [starPicker, setStarPicker] = useState(false);
   const [importantPicker, setImportantPicker] = useState(false);
@@ -173,6 +175,18 @@ export function DailyTasks() {
             )}
           </button>
         </div>
+        {weeklyFocus && (
+          <button
+            type="button"
+            onClick={() => setPage(4)}
+            className="mt-1.5 flex h-8 w-full min-w-0 items-center gap-1.5 rounded-xl border border-indigo-200/80 bg-indigo-50/80 px-2.5 text-start text-[12px] font-extrabold text-indigo-900"
+            aria-label={`הדבר האחד של השבוע: ${weeklyFocus}. מעבר ללשונית הדבר האחד`}
+          >
+            <span aria-hidden="true" className="shrink-0">🎯</span>
+            <span className="shrink-0 text-indigo-500">השבוע:</span>
+            <span className="min-w-0 flex-1 truncate">{weeklyFocus}</span>
+          </button>
+        )}
       </div>
 
       {backlogOpen ? (

@@ -8,10 +8,12 @@ import {
   type Category,
   type ColorRoles,
   type HabitTopicsSetting,
+  type OneThingState,
   type PageLabels,
   type RoutineTime,
   type WorldKind,
 } from "../types";
+import { asOneThing, mergeOneThingState } from "./oneThing";
 import { asBacklog, mergeBacklogTasks } from "./backlog";
 import { applyDailyRollover, asDailyTasks } from "./daily";
 import { asHabitTopics } from "./habitTopics";
@@ -116,6 +118,7 @@ function asPageLabels(value: unknown): PageLabels {
     daily: rec.daily?.trim() || DEFAULT_PAGE_LABELS.daily,
     successes: rec.successes?.trim() || DEFAULT_PAGE_LABELS.successes,
     studio: rec.studio?.trim() || DEFAULT_PAGE_LABELS.studio,
+    oneThing: rec.oneThing?.trim() || DEFAULT_PAGE_LABELS.oneThing,
   };
 }
 
@@ -355,6 +358,7 @@ export async function fetchRemoteSnapshot(): Promise<AppSnapshot | null> {
     deletedIds,
     habitTopics: readHabitTopics(map.habit_topics),
     backlog: readBacklog(map.backlog_tasks),
+    oneThing: readOneThing(map.one_thing),
     ...(typeof map.hierarchy_epoch === "string" && map.hierarchy_epoch
       ? { hierarchyEpoch: map.hierarchy_epoch }
       : {}),
@@ -372,6 +376,49 @@ function readHabitTopics(value: unknown): HabitTopicsSetting | undefined {
 }
 
 /** Unreadable or missing cloud backlog counts as "never set", so the local list is kept. */
+function readOneThing(value: unknown): OneThingState | undefined {
+  try {
+    return asOneThing(value);
+  } catch (error) {
+    console.warn("one_thing payload is corrupted; keeping the local copy", error);
+    return undefined;
+  }
+}
+
+let oneThingChain: Promise<unknown> = Promise.resolve();
+
+/**
+ * Fetch-before-write for one_thing: weeklyFocus and each world merge by their own updatedAt, so
+ * edits to different worlds on two devices never overwrite each other. Writes are serialized and
+ * skipped when the read fails or nothing changed.
+ */
+export function syncOneThing(local: OneThingState | undefined): Promise<string | null> {
+  const run = oneThingChain.then(async (): Promise<string | null> => {
+    if (!local) return null;
+    const supabase = await getClient();
+    if (!supabase) return null;
+    const { data, error } = await supabase
+      .from(BW_TABLES.settings)
+      .select("value")
+      .eq("key", "one_thing")
+      .maybeSingle();
+    if (error) {
+      console.warn("one_thing read failed; skipping write", error.message);
+      return error.message;
+    }
+    const remote = readOneThing((data as { value?: unknown } | null)?.value);
+    const merged = mergeOneThingState(local, remote) ?? local;
+    if (remote && JSON.stringify(remote) === JSON.stringify(merged)) return null;
+    const { error: writeError } = await supabase
+      .from(BW_TABLES.settings)
+      .upsert({ key: "one_thing", value: merged });
+    if (writeError) console.warn("one_thing write failed", writeError.message);
+    return writeError?.message ?? null;
+  });
+  oneThingChain = run.catch(() => null);
+  return run;
+}
+
 function readBacklog(value: unknown): BacklogSetting | undefined {
   try {
     return asBacklog(value);
@@ -602,6 +649,8 @@ export async function pushSnapshotToCloud(snapshot: AppSnapshot): Promise<PushRe
   if (topicsError) result.errors.push(`תחומים: ${topicsError}`);
   const backlogError = await syncBacklog(snapshot.backlog);
   if (backlogError) result.errors.push(`לזכור לעשות: ${backlogError}`);
+  const oneThingError = await syncOneThing(snapshot.oneThing);
+  if (oneThingError) result.errors.push(`הדבר האחד: ${oneThingError}`);
   result.ok = result.errors.length === 0;
   return result;
 }
@@ -634,6 +683,7 @@ export async function forcePushSnapshotToCloud(snapshot: AppSnapshot): Promise<P
     { key: "deleted_ids", value: asIdList(snapshot.deletedIds) },
     ...(snapshot.habitTopics ? [{ key: "habit_topics", value: snapshot.habitTopics }] : []),
     ...(snapshot.backlog ? [{ key: "backlog_tasks", value: snapshot.backlog }] : []),
+    ...(snapshot.oneThing ? [{ key: "one_thing", value: snapshot.oneThing }] : []),
   ];
   // Categories first so bubbles never reference a missing parent row; the rest goes in parallel.
   if (snapshot.categories.length) {

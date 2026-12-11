@@ -1,5 +1,6 @@
 import { Check, Pencil } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode, type TouchEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type TouchEvent } from "react";
+import { hasOneThingAlert } from "../lib/oneThing";
 import { useApp } from "../state/AppProvider";
 
 interface SwipePagerProps {
@@ -85,6 +86,16 @@ export function PageSwitcher({
   const [editing, setEditing] = useState(false);
   const labels = snapshot.pageLabels;
   const barRef = useRef<HTMLDivElement>(null);
+  // Re-checked on every snapshot change and every 10 minutes (weekly / review due dates).
+  const [clock, setClock] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 600_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const oneThingAlert = useMemo(
+    () => hasOneThingAlert(snapshot.oneThing, snapshot.categories, Math.max(clock, Date.now())),
+    [clock, snapshot.categories, snapshot.oneThing],
+  );
 
   // Keep the active tab visible when the bar overflows on narrow screens.
   useEffect(() => {
@@ -94,9 +105,9 @@ export function PageSwitcher({
   const tabs = [
     { id: 0, emoji: "🌐", key: "map" as const, value: labels.map },
     { id: 1, emoji: "✅", key: "daily" as const, value: labels.daily },
-    { id: 2, emoji: "🎯", key: "hub" as const, value: labels.hub },
+    { id: 2, emoji: "📈", key: "hub" as const, value: labels.hub },
     { id: 3, emoji: "🏆", key: "successes" as const, value: labels.successes },
-    { id: 4, emoji: "⚙️", key: "studio" as const, value: labels.studio },
+    { id: 4, emoji: "🎯", key: "oneThing" as const, value: labels.oneThing },
   ];
 
   return (
@@ -129,6 +140,9 @@ export function PageSwitcher({
             >
               <span aria-hidden="true">{tab.emoji}</span>
               <span>{tab.value}</span>
+              {tab.id === 4 && oneThingAlert && (
+                <span className="relative -ms-0.5 -mt-3 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-white" aria-label="יש משהו בתור" />
+              )}
             </button>
           ),
         )}
