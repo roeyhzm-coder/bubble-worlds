@@ -170,5 +170,49 @@ export function mergeSnapshots(
     deletedIds: [...deleted],
     habitTopics: mergeHabitTopics(local.habitTopics, remote.habitTopics, prefer),
     backlog: mergeBacklogTasks(local.backlog, remote.backlog),
+    hierarchyEpoch: newerEpoch(local.hierarchyEpoch, remote.hierarchyEpoch),
   });
+}
+
+function newerEpoch(a?: string, b?: string): string | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return a >= b ? a : b;
+}
+
+/** True when the cloud carries a structure version this device has not adopted yet. */
+export function needsHierarchyAdoption(local: AppSnapshot, remote: AppSnapshot): boolean {
+  return Boolean(remote.hierarchyEpoch) && remote.hierarchyEpoch !== local.hierarchyEpoch;
+}
+
+/**
+ * One-off adoption of a cloud reorganization: cloud values win on shared ids (category, parent,
+ * title), local-only items survive. Any bubble left pointing at a missing world or parent is
+ * re-homed (nearest valid ancestor's world, else the first world) so pushes never hit a broken
+ * foreign key and nothing disappears.
+ */
+export function adoptRemoteHierarchy(local: AppSnapshot, remote: AppSnapshot): AppSnapshot {
+  const merged = mergeSnapshots(local, remote, "remote");
+  const categoryIds = new Set(merged.categories.map((category) => category.id));
+  const fallback = [...merged.categories].sort((a, b) => a.order_index - b.order_index)[0]?.id;
+  const byId = new Map(merged.bubbles.map((bubble) => [bubble.id, bubble]));
+  const resolveCategory = (bubble: Bubble): string | undefined => {
+    const seen = new Set<string>();
+    let current: Bubble | undefined = bubble;
+    while (current && !seen.has(current.id)) {
+      if (categoryIds.has(current.category_id)) return current.category_id;
+      seen.add(current.id);
+      current = current.parent_bubble_id ? byId.get(current.parent_bubble_id) : undefined;
+    }
+    return undefined;
+  };
+  const bubbles = merged.bubbles.map((bubble) => {
+    const parent = bubble.parent_bubble_id ? byId.get(bubble.parent_bubble_id) : undefined;
+    const parentId = parent ? parent.id : null;
+    const category = parent ? resolveCategory(parent) : resolveCategory(bubble);
+    if (category && parentId === bubble.parent_bubble_id && category === bubble.category_id) return bubble;
+    if (category) return { ...bubble, parent_bubble_id: parentId, category_id: category };
+    return fallback ? { ...bubble, parent_bubble_id: null, category_id: fallback } : bubble;
+  });
+  return { ...merged, bubbles, hierarchyEpoch: remote.hierarchyEpoch };
 }

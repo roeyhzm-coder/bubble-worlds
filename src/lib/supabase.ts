@@ -355,6 +355,9 @@ export async function fetchRemoteSnapshot(): Promise<AppSnapshot | null> {
     deletedIds,
     habitTopics: readHabitTopics(map.habit_topics),
     backlog: readBacklog(map.backlog_tasks),
+    ...(typeof map.hierarchy_epoch === "string" && map.hierarchy_epoch
+      ? { hierarchyEpoch: map.hierarchy_epoch }
+      : {}),
   };
 }
 

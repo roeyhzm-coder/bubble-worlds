@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { markRepairDone, repairDone, repairStrayListItems } from "../lib/repair";
-import { backupLocal, downloadBackup, mergeSnapshots, saveLocal } from "../lib/storage";
+import {
+  adoptRemoteHierarchy,
+  backupLocal,
+  downloadBackup,
+  mergeSnapshots,
+  needsHierarchyAdoption,
+  saveLocal,
+} from "../lib/storage";
 import {
   fetchRemoteSnapshot,
   forcePushSnapshotToCloud,
@@ -147,7 +154,10 @@ export function useCloudSync(store: Store): CloudSync {
       try {
         // Device data wins: every local item and field survives, remote only fills gaps
         // (except per-item extras, where the newer edit wins).
-        combined = mergeSnapshots(snapshotRef.current, remote, "local");
+        // A cloud reorganization (new hierarchy_epoch) is adopted once: cloud structure wins.
+        combined = needsHierarchyAdoption(snapshotRef.current, remote)
+          ? adoptRemoteHierarchy(snapshotRef.current, remote)
+          : mergeSnapshots(snapshotRef.current, remote, "local");
       } catch (error) {
         console.warn("startup cloud merge failed; keeping local data", error);
         return;

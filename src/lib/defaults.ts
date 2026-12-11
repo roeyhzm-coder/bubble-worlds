@@ -114,6 +114,7 @@ export function mergeSeed(snapshot: AppSnapshot): AppSnapshot {
     deletedIds: [...deleted],
     ...(snapshot.habitTopics ? { habitTopics: snapshot.habitTopics } : {}),
     ...(snapshot.backlog ? { backlog: snapshot.backlog } : {}),
+    ...(snapshot.hierarchyEpoch ? { hierarchyEpoch: snapshot.hierarchyEpoch } : {}),
   };
 }
 

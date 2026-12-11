@@ -232,6 +232,11 @@ export interface AppSnapshot {
   habitTopics?: HabitTopicsSetting;
   /** Absent until the first backlog item is added on any device. */
   backlog?: BacklogSetting;
+  /**
+   * Version tag of the world/sub-world structure (`hierarchy_epoch` app setting). Written only by
+   * one-off cloud reorganizations; a device whose tag differs adopts the cloud structure once.
+   */
+  hierarchyEpoch?: string;
 }
 
 export type DrillNode =

@@ -7,3 +7,6 @@ dist-ssr
 .vscode/*
 !.vscode/extensions.json
 .vercel
+
+# migration backups (user data)
+backups/
