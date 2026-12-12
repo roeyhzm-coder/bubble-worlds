@@ -28,7 +28,13 @@ export interface TriangleType {
   counter_migrated?: boolean;
   /** Set once the legacy sky-blue habit tracker was recolored royal blue (or a color was picked by hand). */
   recolor_migrated?: boolean;
+  /** Default habit cadence of this tracking category; omitted = "daily". */
+  cadence?: TrackingCadence;
+  /** ms of the last edit (JSON only): the newer copy of a type wins a cross-device merge. */
+  updated_at?: number;
 }
+
+export type TrackingCadence = "daily" | "weekly" | "monthly";
 
 export type SessionOutcome = "done" | "missed";
 

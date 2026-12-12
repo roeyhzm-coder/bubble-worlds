@@ -1,5 +1,5 @@
 import { motion } from "framer-motion";
-import { ArrowDownUp, Bot, ChevronDown, ChevronsDownUp, ChevronsUpDown, Settings2, Trash2 } from "lucide-react";
+import { ChevronDown, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { accentFill } from "../lib/accent";
 import { todayKey } from "../lib/defaults";
@@ -9,7 +9,7 @@ import { monthlyScorecard, weeklyScorecard } from "../lib/weeklyTracking";
 import { sortByOrder, stepOrder } from "../lib/order";
 import { ROUTINE_SLOTS, currentRoutine, routineOf, routineSlot, supportsRoutine } from "../lib/routine";
 import { useEscape } from "../lib/useEscape";
-import { dueText } from "../lib/triangles";
+import { TRI_MONTHLY, TRI_WEEKLY, dueText, isDefaultTriangleId, typeCadence } from "../lib/triangles";
 import { isItemCompleted, sessionProgress, trackingProgress } from "../lib/tracking";
 import { useApp } from "../state/AppProvider";
 import type { Bubble, RoutineTime, TriangleType } from "../types";
@@ -51,6 +51,15 @@ function useCurrentRoutine() {
     return () => window.clearInterval(timer);
   }, []);
   return slot;
+}
+
+/**
+ * Types listed in "לפי סוג" even with no items: the weekly / monthly built-ins and any tracking
+ * category the user created. Untouched legacy defaults (counter, multi-daily…) still hide when empty.
+ */
+function alwaysShownType(type: TriangleType): boolean {
+  if (type.id === TRI_WEEKLY || type.id === TRI_MONTHLY) return true;
+  return !isDefaultTriangleId(type.id) && (type.template === "tracking" || type.template === "multi_daily");
 }
 
 export function FocusHub() {
@@ -96,8 +105,9 @@ export function FocusHub() {
         type,
         items: sortByOrder(snapshot.bubbles.filter((item) => item.triangle_id === type.id && !item.archived)),
       }))
-      .filter((group) => group.items.length > 0);
+      .filter((group) => group.items.length > 0 || alwaysShownType(group.type));
   }, [snapshot.bubbles, snapshot.triangleTypes]);
+  const hasItems = groups.some((group) => group.items.length > 0);
 
   const topicGroups = useMemo(() => {
     if (view !== "topic") return [];
@@ -108,8 +118,6 @@ export function FocusHub() {
     ).map((group) => ({ ...group, key: `${TOPIC_KEY_PREFIX}${group.label}` }));
   }, [habitTopics, snapshot, view]);
 
-  const sectionKeys = view === "topic" ? topicGroups.map((group) => group.key) : groups.map(({ type }) => type.id);
-  const allCollapsed = sectionKeys.every((key) => !expanded.has(key));
   const activeSlot = routineFilter === "all" ? null : routineFilter === "now" ? nowSlot : routineFilter;
 
   const goToSource = (item: Bubble) => {
@@ -177,77 +185,14 @@ export function FocusHub() {
 
   return (
     <section className="flex h-full min-w-0 flex-col overflow-x-hidden">
-      <div className="flex items-start justify-between gap-2 px-3 pb-1">
+      <div className="flex items-center justify-between gap-2 px-3 pb-1.5">
         <div className="min-w-0">
-          <div className="text-[15px] font-extrabold text-slate-800">
-            {snapshot.pageLabels.hub}
-          </div>
-          <div className="text-[11px] text-slate-400">
-            {view === "topic" ? "ההרגלים לפי תחומים" : "כל הפריטים לפי סוג משולש"}
+          <div className="truncate text-[15px] font-extrabold text-slate-800">{snapshot.pageLabels.hub}</div>
+          <div className="truncate text-[11px] text-slate-400">
+            {view === "topic" ? "ההרגלים לפי תחומים" : "כל הפריטים לפי סוג מעקב"}
           </div>
         </div>
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-          {openId && !reordering && (
-            <button
-              type="button"
-              onClick={() => setOpenId(null)}
-              className="h-8 rounded-full px-2 text-[11px] font-extrabold text-slate-500 hover:bg-white/70"
-            >
-              סגור פריט
-            </button>
-          )}
-          {groups.length > 0 && view === "type" && (
-            <button
-              type="button"
-              onClick={() => {
-                setReordering((v) => !v);
-                setOpenId(null);
-              }}
-              aria-pressed={reordering}
-              className={`inline-flex h-8 items-center gap-1 rounded-full px-2.5 text-[11px] font-extrabold ${
-                reordering
-                  ? "bg-slate-900 text-white shadow-sm"
-                  : "border border-slate-200 bg-white/80 text-slate-600 hover:bg-white"
-              }`}
-            >
-              <ArrowDownUp size={13} />
-              {reordering ? "סיום" : "סידור"}
-            </button>
-          )}
-          {sectionKeys.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                if (!allCollapsed) {
-                  setExpanded(new Set());
-                  return;
-                }
-                if (view === "topic") {
-                  setExpanded(new Set(sectionKeys));
-                  return;
-                }
-                // "Open all" also opens the time-of-day sub-groups, so items are visible at once.
-                const next = new Set<string>();
-                for (const { type } of groups) {
-                  next.add(type.id);
-                  if (supportsRoutine(type)) {
-                    for (const slot of ROUTINE_SLOTS) next.add(`${type.id}:${slot.id}`);
-                  }
-                }
-                setExpanded(next);
-              }}
-              aria-label={allCollapsed ? "פתיחת כל הקבוצות" : "כיווץ כל הקבוצות"}
-              className="inline-flex h-8 items-center gap-1 rounded-full border border-slate-200 bg-white/80 px-2.5 text-[11px] font-extrabold text-slate-600 hover:bg-white"
-            >
-              {allCollapsed ? <ChevronsUpDown size={13} /> : <ChevronsDownUp size={13} />}
-              {allCollapsed ? "פתח הכל" : "כווץ הכל"}
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2">
-        <div role="radiogroup" aria-label="תצוגה" className="inline-flex rounded-full bg-slate-100 p-0.5">
+        <div role="radiogroup" aria-label="תצוגה" className="inline-flex shrink-0 rounded-full bg-slate-100 p-0.5">
           {(
             [
               { id: "type", label: "לפי סוג" },
@@ -272,30 +217,51 @@ export function FocusHub() {
             </button>
           ))}
         </div>
-        <span className="flex-1" />
+      </div>
+
+      {/* One compact action row: no wrapping at 360px (scrolls sideways if a label ever grows). */}
+      <div className="flex items-center gap-1.5 overflow-x-auto px-3 pb-2 no-scrollbar">
+        {view === "type" && hasItems && (
+          <button
+            type="button"
+            onClick={() => {
+              setReordering((v) => !v);
+              setOpenId(null);
+            }}
+            aria-pressed={reordering}
+            className={`inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 text-[11px] font-extrabold ${
+              reordering
+                ? "bg-slate-900 text-white shadow-sm"
+                : "border border-slate-200 bg-white/80 text-slate-600 hover:bg-white"
+            }`}
+          >
+            <span aria-hidden="true">⇅</span>
+            {reordering ? "סיום" : "סידור"}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => setTopicsOpen(true)}
-          className="inline-flex h-8 items-center gap-1 rounded-full border border-slate-200 bg-white/80 px-2.5 text-[11px] font-extrabold text-slate-600 hover:bg-white"
+          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white/80 px-2.5 text-[11px] font-extrabold text-slate-600 hover:bg-white"
         >
-          <Settings2 size={13} />
+          <span aria-hidden="true">🏷️</span>
           תחומים
         </button>
         <button
           type="button"
           onClick={() => setStudioOpen(true)}
           aria-haspopup="dialog"
-          className="inline-flex h-8 items-center gap-1 rounded-full border border-slate-200 bg-white/80 px-2.5 text-[11px] font-extrabold text-slate-600 hover:bg-white"
+          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-white/80 px-2.5 text-[11px] font-extrabold text-slate-600 hover:bg-white"
         >
           <span aria-hidden="true">⚙️</span>
-          משולשים
+          סוגי מעקב
         </button>
         <button
           type="button"
           onClick={() => setExportOpen(true)}
-          className="inline-flex h-8 items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2.5 text-[11px] font-extrabold text-violet-700 hover:bg-violet-100"
+          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2.5 text-[11px] font-extrabold text-violet-700 hover:bg-violet-100"
         >
-          <Bot size={13} />
+          <span aria-hidden="true">🤖</span>
           ייצוא ל-AI
         </button>
       </div>
@@ -354,7 +320,8 @@ export function FocusHub() {
 
         {view === "type" && groups.map(({ type, items }) => {
           const groupOpen = expanded.has(type.id);
-          const tracking = supportsRoutine(type);
+          const tracking = supportsRoutine(type) && items.length > 0;
+          const cadence = typeCadence(type);
           const routineGroups = tracking
             ? ROUTINE_SLOTS.map((slot) => ({
                 slot,
@@ -377,9 +344,14 @@ export function FocusHub() {
                 <span className="text-base leading-none" style={{ color: type.color }} aria-hidden="true">
                   ▼
                 </span>
-                <span className="text-xs font-extrabold text-slate-700">{type.name}</span>
+                <span className="min-w-0 truncate text-xs font-extrabold text-slate-700">{type.name}</span>
+                {cadence !== "daily" && (
+                  <span className="shrink-0 rounded-full border border-slate-200 bg-white px-1.5 text-[10px] font-bold text-slate-500">
+                    {cadence === "weekly" ? "שבועי" : "חודשי"}
+                  </span>
+                )}
                 <span
-                  className="rounded-full px-1.5 text-[10px] font-extrabold text-slate-600"
+                  className="shrink-0 rounded-full px-1.5 text-[10px] font-extrabold text-slate-600"
                   style={{ background: `color-mix(in srgb, ${type.color} 16%, white)` }}
                   aria-label={`${items.length} פריטים`}
                 >
@@ -433,7 +405,11 @@ export function FocusHub() {
                       )}
                     </div>
                   )}
-                  {routineGroups ? (
+                  {items.length === 0 ? (
+                    <p className="rounded-xl bg-slate-50 px-3 py-2.5 text-[12px] leading-relaxed text-slate-400">
+                      אין עדיין הרגלים כאן — פתח הרגל קיים ובחר בסוג הזה כדי להעביר אותו לכאן
+                    </p>
+                  ) : routineGroups ? (
                     <div className="space-y-2">
                       {routineGroups.length === 0 && (
                         <div className="rounded-xl bg-slate-50 px-3 py-4 text-center text-[12px] font-bold text-slate-400">
@@ -497,7 +473,7 @@ export function FocusHub() {
         open={studioOpen}
         onClose={() => setStudioOpen(false)}
         titleId="triangle-studio-title"
-        title={<>⚙️ {snapshot.pageLabels.studio}</>}
+        title={<>⚙️ סוגי מעקב</>}
       >
         <TriangleStudio embedded />
       </ViewportModal>

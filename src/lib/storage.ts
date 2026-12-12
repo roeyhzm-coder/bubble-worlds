@@ -5,6 +5,7 @@ import { asBacklog, mergeBacklogTasks } from "./backlog";
 import { asHabitTopics, mergeHabitTopics } from "./habitTopics";
 import { asOneThing, mergeOneThingState } from "./oneThing";
 import { mergeSuccesses } from "./successes";
+import { mergeTriangleTypeLists } from "./triangles";
 
 export function loadLocal(): AppSnapshot {
   try {
@@ -176,7 +177,7 @@ export function mergeSnapshots(
     colorRoles: pick(local.colorRoles, remote.colorRoles),
     pageLabels: pick(local.pageLabels, remote.pageLabels),
     listViews: pick(local.listViews, remote.listViews),
-    triangleTypes: mergeById(local.triangleTypes ?? [], remote.triangleTypes ?? [], new Set(), prefer),
+    triangleTypes: mergeTriangleTypeLists(local.triangleTypes ?? [], remote.triangleTypes ?? [], deleted, prefer),
     dailyTasks: mergeDailyTasks(dailyA ?? [], dailyB ?? [], deleted),
     successes: mergeSuccesses(winsA ?? [], winsB ?? []).filter((item) => !deleted.has(item.id)),
     deletedIds: [...deleted],

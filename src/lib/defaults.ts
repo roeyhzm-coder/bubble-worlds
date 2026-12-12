@@ -109,7 +109,7 @@ export function mergeSeed(snapshot: AppSnapshot): AppSnapshot {
       return { ...labels, hub: migrateHubLabel(labels.hub) };
     })(),
     listViews: { ...snapshot.listViews },
-    triangleTypes: mergeTriangleTypes(snapshot.triangleTypes ?? []),
+    triangleTypes: mergeTriangleTypes(Array.isArray(snapshot.triangleTypes) ? snapshot.triangleTypes : [], deleted),
     dailyTasks: applyDailyRollover(asDailyTasks(snapshot.dailyTasks), todayKey(), { deleted }),
     successes: asSuccesses(snapshot.successes).filter((item) => !deleted.has(item.id)),
     deletedIds: [...deleted],

@@ -1,7 +1,16 @@
 import { useCallback, useMemo } from "react";
 import { PALETTE, newId } from "../lib/defaults";
-import { upsertBubble, upsertColorRoles, upsertSetting } from "../lib/supabase";
-import { DEFAULT_TRIANGLE_TYPES, clearTrianglePatch, trianglePatch } from "../lib/triangles";
+import { syncDeletedIds, syncTriangleTypes, upsertBubble, upsertColorRoles, upsertSetting } from "../lib/supabase";
+import {
+  DEFAULT_TRIANGLE_TYPES,
+  clearTrianglePatch,
+  deleteFallbackType,
+  distinctTypeColor,
+  habitCadencePatch,
+  mergeTriangleTypeLists,
+  trianglePatch,
+  uniqueTypeName,
+} from "../lib/triangles";
 import type { Bubble, BubbleStatus, ColorRoles, PageLabels, TriangleType } from "../types";
 import type { Store } from "./store";
 
@@ -46,9 +55,23 @@ export function useAppearanceState(
     [mutate],
   );
 
-  const persistTriangles = useCallback((triangleTypes: TriangleType[]) => {
-    void upsertSetting("triangle_types", triangleTypes);
-  }, []);
+  /**
+   * Read-merge-write of the type list (never a blind overwrite), then folds back types another
+   * device added meanwhile, so both devices converge on one deduplicated list.
+   */
+  const persistTriangles = useCallback(
+    (triangleTypes: TriangleType[], deletedIds: string[]) => {
+      void syncTriangleTypes(triangleTypes, deletedIds).then(({ merged }) => {
+        if (!merged) return;
+        const current = snapshotRef.current;
+        const next = mergeTriangleTypeLists(current.triangleTypes, merged, current.deletedIds, "local");
+        if (JSON.stringify(next) !== JSON.stringify(current.triangleTypes)) {
+          mutate((prev) => ({ ...prev, triangleTypes: mergeTriangleTypeLists(prev.triangleTypes, merged, prev.deletedIds, "local") }));
+        }
+      });
+    },
+    [mutate, snapshotRef],
+  );
 
   const setTriangleType = useCallback(
     (id: string, triangleId: string | null) => {
@@ -57,8 +80,10 @@ export function useAppearanceState(
         return;
       }
       const type = snapshotRef.current.triangleTypes.find((item) => item.id === triangleId);
-      if (!type) return;
-      updateBubble(id, trianglePatch(type));
+      const bubble = snapshotRef.current.bubbles.find((item) => item.id === id);
+      if (!type || !bubble) return;
+      // Same bubble id (it just moves group); a weekly / monthly type also sets the matching quota.
+      updateBubble(id, { ...trianglePatch(type), ...habitCadencePatch(bubble, type) });
     },
     [snapshotRef, updateBubble],
   );
@@ -68,14 +93,17 @@ export function useAppearanceState(
     mutate((prev) => {
       const type: TriangleType = {
         id,
-        name: "סוג חדש",
-        color: PALETTE[prev.triangleTypes.length % PALETTE.length] ?? "#94a3b8",
+        name: uniqueTypeName(prev.triangleTypes),
+        color: distinctTypeColor(prev.triangleTypes, PALETTE),
         template: "tracking",
-        order_index: prev.triangleTypes.length,
+        cadence: "daily",
+        order_index: prev.triangleTypes.reduce((max, item) => Math.max(max, item.order_index + 1), 0),
         counter_migrated: true,
+        recolor_migrated: true,
+        updated_at: Date.now(),
       };
       const triangleTypes = [...prev.triangleTypes, type];
-      persistTriangles(triangleTypes);
+      persistTriangles(triangleTypes, prev.deletedIds);
       return { ...prev, triangleTypes };
     });
     return id;
@@ -92,19 +120,19 @@ export function useAppearanceState(
                 ...patch,
                 ...(patch.template ? { counter_migrated: true } : {}),
                 ...(patch.color ? { recolor_migrated: true } : {}),
+                updated_at: Date.now(),
               }
             : item,
         );
         const nextType = triangleTypes.find((item) => item.id === id);
-        const bubbles = nextType
-          ? prev.bubbles.map((bubble) =>
-              bubble.triangle_id === id ? { ...bubble, ...trianglePatch(nextType), notes: bubble.notes } : bubble,
-            )
-          : prev.bubbles;
-        persistTriangles(triangleTypes);
-        if (nextType) {
-          for (const bubble of bubbles.filter((item) => item.triangle_id === id)) void upsertBubble(bubble);
-        }
+        persistTriangles(triangleTypes, prev.deletedIds);
+        // Only template / color reach the items (status, tracking flag, color); a rename or a
+        // cadence change leaves every item and its quota exactly as it is.
+        if (!nextType || (patch.template === undefined && patch.color === undefined)) return { ...prev, triangleTypes };
+        const bubbles = prev.bubbles.map((bubble) =>
+          bubble.triangle_id === id ? { ...bubble, ...trianglePatch(nextType), notes: bubble.notes } : bubble,
+        );
+        for (const bubble of bubbles.filter((item) => item.triangle_id === id)) void upsertBubble(bubble);
         return { ...prev, triangleTypes, bubbles };
       });
     },
@@ -114,17 +142,24 @@ export function useAppearanceState(
   const deleteTriangleType = useCallback(
     (id: string) => {
       mutate((prev) => {
-        if (prev.triangleTypes.length <= 1) return prev;
-        const triangleTypes = prev.triangleTypes
-          .filter((item) => item.id !== id)
-          .map((item, index) => ({ ...item, order_index: index }));
-        const fallback = triangleTypes[0] ?? DEFAULT_TRIANGLE_TYPES[0];
+        if (prev.triangleTypes.length <= 1 || !prev.triangleTypes.some((item) => item.id === id)) return prev;
+        const remaining = prev.triangleTypes.filter((item) => item.id !== id);
+        const now = Date.now();
+        const triangleTypes = remaining.map((item, index) =>
+          item.order_index === index ? item : { ...item, order_index: index, updated_at: now },
+        );
+        const fallback = deleteFallbackType(triangleTypes) ?? DEFAULT_TRIANGLE_TYPES[0];
         const bubbles = prev.bubbles.map((bubble) =>
           bubble.triangle_id === id ? { ...bubble, ...trianglePatch(fallback) } : bubble,
         );
-        persistTriangles(triangleTypes);
-        for (const bubble of bubbles.filter((item) => item.triangle_id === fallback.id)) void upsertBubble(bubble);
-        return { ...prev, triangleTypes, bubbles };
+        // Tombstone: no device (or later sync) can bring the deleted type back.
+        const deletedIds = [...new Set([...(prev.deletedIds ?? []), id])];
+        void syncDeletedIds([id]);
+        persistTriangles(triangleTypes, deletedIds);
+        for (const bubble of bubbles.filter((item, index) => item.triangle_id === fallback.id && prev.bubbles[index]?.triangle_id === id)) {
+          void upsertBubble(bubble);
+        }
+        return { ...prev, triangleTypes, bubbles, deletedIds };
       });
     },
     [mutate, persistTriangles],
@@ -142,8 +177,11 @@ export function useAppearanceState(
         if (!current || !other) return prev;
         list[index] = other;
         list[swap] = current;
-        const triangleTypes = list.map((item, order_index) => ({ ...item, order_index }));
-        persistTriangles(triangleTypes);
+        const now = Date.now();
+        const triangleTypes = list.map((item, order_index) =>
+          item.order_index === order_index ? item : { ...item, order_index, updated_at: now },
+        );
+        persistTriangles(triangleTypes, prev.deletedIds);
         return { ...prev, triangleTypes };
       });
     },

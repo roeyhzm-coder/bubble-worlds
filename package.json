@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "verify": "node --experimental-strip-types scripts/verify-daily.ts && node --experimental-strip-types scripts/verify-weekly.ts && node --experimental-strip-types scripts/verify-one-thing.ts",
+    "verify": "node --experimental-strip-types scripts/verify-daily.ts && node --experimental-strip-types scripts/verify-weekly.ts && node --experimental-strip-types scripts/verify-one-thing.ts && node --experimental-strip-types scripts/verify-tracking-types.ts",
     "build": "npm run verify && tsc --noEmit && vite build",
     "preview": "vite preview"
   },

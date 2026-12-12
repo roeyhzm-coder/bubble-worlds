@@ -11,6 +11,7 @@ import {
   type OneThingState,
   type PageLabels,
   type RoutineTime,
+  type TriangleType,
   type WorldKind,
 } from "../types";
 import { asOneThing, mergeOneThingState } from "./oneThing";
@@ -21,7 +22,7 @@ import { toBubbleRow, toCategoryRow } from "./rows";
 import { DEFAULT_COLOR_ROLES, DEFAULT_PAGE_LABELS, migrateHubLabel, todayKey } from "./defaults";
 import { asSuccesses } from "./successes";
 import { asDayMap, asSessionLog } from "./tracking";
-import { asActionSteps, asTriangleTypes } from "./triangles";
+import { asActionSteps, asTriangleTypes, mergeTriangleTypeLists } from "./triangles";
 import { normalizeDurationMin, normalizeMonthlyTarget, normalizeWeeklyTarget } from "./weeklyTracking";
 
 export { toBubbleRow, toCategoryRow, type BubbleRow, type CategoryRow } from "./rows";
@@ -350,7 +351,7 @@ export async function fetchRemoteSnapshot(): Promise<AppSnapshot | null> {
     colorRoles: asRoles(map.color_roles),
     pageLabels: asPageLabels(map.page_labels),
     listViews: asListViews(map.list_views),
-    triangleTypes: asTriangleTypes(map.triangle_types),
+    triangleTypes: asTriangleTypes(map.triangle_types, deletedIds),
     dailyTasks: applyDailyRollover(asDailyTasks(map.daily_tasks), todayKey(), {
       deleted: new Set(deletedIds),
     }),
@@ -496,6 +497,49 @@ export function syncBubbleExtras(bubbles: Bubble[], deletedIds: string[] = []): 
   return run;
 }
 
+let triangleChain: Promise<unknown> = Promise.resolve();
+
+/**
+ * Read-merge-write of triangle_types: per type the newer `updated_at` wins (ties keep this
+ * device), types only the cloud knows are kept, tombstoned ids are dropped, and ids stay unique,
+ * so two devices adding or seeding types at once never lose or duplicate one. Writes are
+ * serialized and skipped when the read fails or nothing changed. Returns the merged list.
+ */
+export function syncTriangleTypes(
+  local: TriangleType[],
+  deletedIds: string[] = [],
+): Promise<{ error: string | null; merged: TriangleType[] | null }> {
+  const run = triangleChain.then(async () => {
+    const supabase = await getClient();
+    if (!supabase) return { error: null, merged: null };
+    const { data, error } = await supabase
+      .from(BW_TABLES.settings)
+      .select("value")
+      .eq("key", "triangle_types")
+      .maybeSingle();
+    if (error) {
+      console.warn("triangle_types read failed; skipping write", error.message);
+      return { error: error.message, merged: null };
+    }
+    let remote: TriangleType[] = [];
+    const raw = (data as { value?: unknown } | null)?.value;
+    try {
+      remote = Array.isArray(raw) ? asTriangleTypes(raw, deletedIds) : [];
+    } catch (parseError) {
+      console.warn("triangle_types payload is corrupted; writing the local list", parseError);
+    }
+    const merged = mergeTriangleTypeLists(local, remote, deletedIds, "local");
+    if (Array.isArray(raw) && JSON.stringify(raw) === JSON.stringify(merged)) return { error: null, merged };
+    const { error: writeError } = await supabase
+      .from(BW_TABLES.settings)
+      .upsert({ key: "triangle_types", value: merged });
+    if (writeError) console.warn("triangle_types write failed", writeError.message);
+    return { error: writeError?.message ?? null, merged };
+  });
+  triangleChain = run.catch(() => null);
+  return run;
+}
+
 let tombstoneChain: Promise<unknown> = Promise.resolve();
 
 /**
@@ -622,11 +666,11 @@ export async function pushSnapshotToCloud(snapshot: AppSnapshot): Promise<PushRe
     return result;
   }
   const client = supabase;
+  // triangle_types goes through its own read-merge-write (syncTriangleTypes) below.
   const settings = [
     { key: "color_roles", value: snapshot.colorRoles },
     { key: "page_labels", value: snapshot.pageLabels },
     { key: "list_views", value: snapshot.listViews },
-    { key: "triangle_types", value: snapshot.triangleTypes },
     { key: "daily_tasks", value: snapshot.dailyTasks },
     { key: "successes", value: snapshot.successes },
   ];
@@ -645,6 +689,8 @@ export async function pushSnapshotToCloud(snapshot: AppSnapshot): Promise<PushRe
   if (extrasError) result.errors.push(`נתוני פריטים: ${extrasError}`);
   const tombstoneError = await syncDeletedIds(snapshot.deletedIds);
   if (tombstoneError) result.errors.push(`מחיקות: ${tombstoneError}`);
+  const triangles = await syncTriangleTypes(snapshot.triangleTypes, snapshot.deletedIds);
+  if (triangles.error) result.errors.push(`סוגי מעקב: ${triangles.error}`);
   const topicsError = await syncHabitTopics(snapshot.habitTopics);
   if (topicsError) result.errors.push(`תחומים: ${topicsError}`);
   const backlogError = await syncBacklog(snapshot.backlog);
