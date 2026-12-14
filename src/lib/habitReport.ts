@@ -8,12 +8,15 @@ import {
   TIER_REPORT_LABELS,
   WEEK_LABELS,
   addDays,
+  effectiveIntervalDays,
   effectiveMonthlyTarget,
   effectiveWeeklyTarget,
   monthlyAdherence,
   monthlyScorecard,
   monthlyTargetLabel,
+  getIntervalStatus,
   habitFrequency,
+  intervalLabel,
   israeliWeekStart,
   normalizeDurationMin,
   weeklyCounts,
@@ -77,6 +80,9 @@ export function weeklyMinutes(row: HabitRow): number {
   // A monthly habit spreads its sessions over the month's ~4.35 weeks.
   const monthly = effectiveMonthlyTarget(row.item);
   if (monthly !== null) return Math.round((minutes * monthly * perDay * 12) / 52);
+  // Every X days: 7/X sessions a week.
+  const interval = effectiveIntervalDays(row.item);
+  if (interval !== null) return Math.round((minutes * perDay * 7) / interval);
   const days = habitFrequency(row.item);
   return minutes * days * perDay;
 }
@@ -140,8 +146,11 @@ function frequencyLine(row: HabitRow): string {
     parts.push(`מונה: ${s.done}/${s.target} פעמים`);
   } else {
     const monthly = effectiveMonthlyTarget(item);
+    const interval = effectiveIntervalDays(item);
     parts.push(
-      monthly !== null
+      interval !== null
+        ? `תקופתי: ${intervalLabel(interval)} (נמדד מהביצוע האחרון)`
+        : monthly !== null
         ? `מעקב חודשי: ${monthlyTargetLabel(monthly)} (חודש קלנדרי)`
         : target !== null
           ? `יעד שבועי: ${target} פעמים בשבוע`
@@ -163,6 +172,14 @@ function frequencyLine(row: HabitRow): string {
 
 function performanceLine(row: HabitRow, today: string): string {
   if (!supportsWeeklyTarget(row.type.template)) return "אין נתוני תאריכים (מונה הזדמנויות)";
+  const interval = effectiveIntervalDays(row.item);
+  if (interval !== null) {
+    const status = getIntervalStatus(row.item.tracking_history ?? [], interval, today);
+    const state = { never: "טרם בוצע", done: "בזמן", due: "בתור היום", overdue: "באיחור" }[status.state];
+    return status.lastDoneKey
+      ? `ביצוע אחרון: ${status.lastDoneKey} (לפני ${status.daysSinceLast} ימים) · מצב: ${state}`
+      : `טרם בוצע (${intervalLabel(interval)})`;
+  }
   if (row.monthCard) {
     return row.monthCard.months
       .map((month, i) => {
@@ -204,7 +221,7 @@ export function buildHabitReport(snapshot: AppSnapshot, today: string, candidate
   lines.push(
     `- עמידה ביעדים (שבוע שעבר / חודש שעבר): ${summary.adherence === null ? "אין יעדים שבועיים או חודשיים מוגדרים" : `${summary.adherence}%`}`,
   );
-  lines.push("- שבוע = ראשון עד שבת; חודש = חודש קלנדרי (מה-1 עד סוף החודש).");
+  lines.push("- שבוע = ראשון עד שבת; חודש = חודש קלנדרי (מה-1 עד סוף החודש); תקופתי (כל X ימים) = נמדד מהביצוע האחרון.");
   lines.push("");
   lines.push("## ההרגלים לפי תחום");
   for (const group of groupByTopic(rows.map((row) => ({ ...row, habit_topic: row.item.habit_topic })), topics)) {
@@ -218,7 +235,13 @@ export function buildHabitReport(snapshot: AppSnapshot, today: string, candidate
       if (row.item.notes?.trim()) lines.push(`- הערות / הסכם אישי: ${oneLine(row.item.notes)}`);
       lines.push(`- תדירות, משך ויעד: ${frequencyLine(row)}`);
       lines.push(
-        `- ביצוע בפועל (${row.monthCard ? "החודש וחודש שעבר" : "השבוע ושבוע שעבר"}): ${performanceLine(row, today)}`,
+        `- ביצוע בפועל (${
+          effectiveIntervalDays(row.item) !== null && supportsWeeklyTarget(row.type.template)
+            ? "מחזור נוכחי"
+            : row.monthCard
+              ? "החודש וחודש שעבר"
+              : "השבוע ושבוע שעבר"
+        }): ${performanceLine(row, today)}`,
       );
     }
   }

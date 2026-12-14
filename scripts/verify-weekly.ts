@@ -23,6 +23,13 @@ import {
   monthlyStreak,
   monthlyTargetPatch,
   normalizeMonthlyTarget,
+  effectiveIntervalDays,
+  getHabitCadenceSection,
+  getIntervalStatus,
+  intervalDaysPatch,
+  intervalLabel,
+  intervalStreak,
+  normalizeIntervalDays,
   type WeekTier,
 } from "../src/lib/weeklyTracking.ts";
 import { toBubbleRow } from "../src/lib/rows.ts";
@@ -194,6 +201,70 @@ const TODAY = "2026-11-26";
   const row = toBubbleRow({ id: "m1", title: "פילטר מזגן", monthly_target: 1, weekly_target: null, tracking_history: [] } as unknown as Bubble) as Record<string, unknown>;
   check("toBubbleRow strips monthly_target", !("monthly_target" in row) && row.title === "פילטר מזגן");
   check("monthly_target is a registered extras key", (BUBBLE_EXTRA_KEYS as readonly string[]).includes("monthly_target"));
+}
+
+// ---------- Every X days + cadence sections ----------
+{
+  // Sections: anything more than once a week stays with the daily habits.
+  check("section: plain daily", getHabitCadenceSection({}) === "daily");
+  check("section: legacy every-day column", getHabitCadenceSection({ weekly_frequency: 7 }) === "daily");
+  for (const n of [2, 3, 4, 5, 6, 7]) check(`section: ${n}×/week stays daily`, getHabitCadenceSection({ weekly_target: n }) === "daily");
+  check("section: legacy 3×/week column stays daily", getHabitCadenceSection({ weekly_frequency: 3 }) === "daily");
+  check("section: once a week → weekly", getHabitCadenceSection({ weekly_target: 1 }) === "weekly");
+  check("section: legacy once-a-week column → weekly", getHabitCadenceSection({ weekly_frequency: 1 }) === "weekly");
+  for (const n of [1, 2, 3, 4]) check(`section: ${n}×/month → monthly`, getHabitCadenceSection({ monthly_target: n }) === "monthly");
+  for (const n of [2, 3, 4, 5, 6]) check(`section: every ${n} days stays daily`, getHabitCadenceSection({ interval_days: n }) === "daily");
+  for (const n of [7, 10, 14, 45, 90, 365]) check(`section: every ${n} days → interval`, getHabitCadenceSection({ interval_days: n }) === "interval");
+  check("section: out-of-range interval ignored", getHabitCadenceSection({ interval_days: 1 }) === "daily" && getHabitCadenceSection({ interval_days: 400, weekly_target: 1 }) === "weekly");
+  check("section: interval wins over lingering quotas", getHabitCadenceSection({ interval_days: 14, weekly_target: 1, monthly_target: 2 }) === "interval");
+
+  // Normalization + mutual exclusivity.
+  check("normalizeIntervalDays clamps 2–365", normalizeIntervalDays(14) === 14 && normalizeIntervalDays(1) === null && normalizeIntervalDays(366) === null && normalizeIntervalDays("7") === null && normalizeIntervalDays(6.6) === 7);
+  const every = intervalDaysPatch(10);
+  check("כל X ימים clears weekly + monthly", every.interval_days === 10 && every.weekly_target === null && every.monthly_target === null && every.weekly_frequency === 7);
+  check("interval patch falls back to 14 when invalid", intervalDaysPatch(0).interval_days === 14);
+  check("weekly patch clears the interval", weeklyTargetPatch(1).interval_days === null);
+  check("monthly patch clears the interval", monthlyTargetPatch(2).interval_days === null);
+  check("every day clears the interval", weeklyTargetPatch(null).interval_days === null);
+  const lingering = { interval_days: 14, weekly_target: 3, weekly_frequency: 3, monthly_target: 2 };
+  check("interval owns the habit (no weekly / monthly scorecards)", effectiveWeeklyTarget(lingering) === null && effectiveMonthlyTarget(lingering) === null && weeklyScorecard(lingering, TODAY) === null && monthlyScorecard(lingering, TODAY) === null);
+  check("habitCadence: interval", habitCadence(lingering) === "interval" && effectiveIntervalDays(lingering) === 14);
+  check("Hebrew interval labels", intervalLabel(2) === "כל 2 ימים" && intervalLabel(14) === "כל 14 יום" && intervalLabel(90) === "כל 90 יום");
+
+  // Status from the last completion.
+  const never = getIntervalStatus([], 14, "2026-12-14");
+  check("status: never", never.state === "never" && never.lastDoneKey === null && never.label === "טרם בוצע · כל 14 יום");
+  const today = getIntervalStatus(["2026-12-01", "2026-12-14"], 14, "2026-12-14");
+  check("status: done today", today.state === "done" && today.daysSinceLast === 0 && today.label === "✓ בוצע היום");
+  const done = getIntervalStatus(["2026-12-10"], 14, "2026-12-14");
+  check("status: done, 10 days left", done.state === "done" && done.daysSinceLast === 4 && done.daysRemaining === 10 && done.label === "✓ עוד 10 ימים");
+  const due = getIntervalStatus(["2026-11-30"], 14, "2026-12-14");
+  check("status: due exactly on day X", due.state === "due" && due.daysRemaining === 0 && due.label === "היום בתור (כל 14 יום)");
+  const overdue = getIntervalStatus(["2026-11-24", "2026-12-20"], 14, "2026-12-14");
+  check("status: overdue (future days ignored)", overdue.state === "overdue" && overdue.lastDoneKey === "2026-11-24" && overdue.daysSinceLast === 20 && overdue.label === "עברו 20/14 ימים");
+  check("status: across a month boundary", getIntervalStatus(["2026-11-29"], 3, "2026-12-01").daysSinceLast === 2);
+
+  // Streak: check-ins at most X days apart.
+  check("interval streak counts spaced check-ins", intervalStreak(["2026-11-01", "2026-11-12", "2026-11-25", "2026-12-08"], 14, "2026-12-14") === 4);
+  check("interval streak breaks on a long gap", intervalStreak(["2026-10-01", "2026-11-25", "2026-12-08"], 14, "2026-12-14") === 2);
+  check("interval streak is 0 once overdue", intervalStreak(["2026-11-20"], 14, "2026-12-14") === 0);
+
+  // Wire format: extras key, stripped from bw_bubbles, merged per item by extras_updated_at.
+  check("interval_days is a registered extras key", (BUBBLE_EXTRA_KEYS as readonly string[]).includes("interval_days"));
+  const row = toBubbleRow({ id: "i1", title: "החלפת מצעים", interval_days: 14, tracking_history: ["2026-12-01"] } as unknown as Bubble) as Record<string, unknown>;
+  check("toBubbleRow strips interval_days", !("interval_days" in row) && row.title === "החלפת מצעים" && Array.isArray(row.tracking_history));
+  // Same rule as storage.mergeBubbleExtras: every registered extras key follows the newer clock.
+  const mergeExtras = (a: Partial<Bubble>, b: Partial<Bubble>) => {
+    const winner = (a.extras_updated_at ?? 0) >= (b.extras_updated_at ?? 0) ? a : b;
+    const out: Record<string, unknown> = { ...a };
+    for (const key of BUBBLE_EXTRA_KEYS) out[key] = winner[key];
+    return out as Partial<Bubble>;
+  };
+  const phone = { id: "i1", interval_days: 14, weekly_target: null, monthly_target: null, extras_updated_at: 200 };
+  const desktop = { id: "i1", interval_days: null, weekly_target: 1, monthly_target: null, extras_updated_at: 100 };
+  const merged1 = mergeExtras(desktop, phone);
+  const merged2 = mergeExtras(phone, desktop);
+  check("newer interval edit wins the merge either way", merged1.interval_days === 14 && merged1.weekly_target === null && merged2.interval_days === 14 && merged2.weekly_target === null);
 }
 
 if (failures) {

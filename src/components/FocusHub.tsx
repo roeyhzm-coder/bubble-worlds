@@ -5,17 +5,18 @@ import { accentFill } from "../lib/accent";
 import { todayKey } from "../lib/defaults";
 import { collectHabits, supportsWeeklyTarget } from "../lib/habitReport";
 import { groupByTopic } from "../lib/habitTopics";
-import { monthlyScorecard, weeklyScorecard } from "../lib/weeklyTracking";
+import { getHabitCadenceSection, monthlyScorecard, weeklyScorecard, type HabitSection } from "../lib/weeklyTracking";
 import { sortByOrder, stepOrder } from "../lib/order";
 import { ROUTINE_SLOTS, currentRoutine, routineOf, routineSlot, supportsRoutine } from "../lib/routine";
 import { useEscape } from "../lib/useEscape";
-import { TRI_MONTHLY, TRI_WEEKLY, dueText, isDefaultTriangleId, typeCadence } from "../lib/triangles";
+import { dueText, isDefaultTriangleId } from "../lib/triangles";
 import { isItemCompleted, sessionProgress, trackingProgress } from "../lib/tracking";
 import { useApp } from "../state/AppProvider";
 import type { Bubble, RoutineTime, TriangleType } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { HabitAIExportModal } from "./HabitAIExportModal";
-import { MonthlyPills, WeeklyPills } from "./HabitProfile";
+import { CategoryFrequencyBar } from "./FrequencyControl";
+import { IntervalPill, MonthlyPills, WeeklyPills } from "./HabitProfile";
 import { HabitTopicsModal } from "./HabitTopicsModal";
 import { TriangleStudio } from "./TriangleStudio";
 import { ViewportModal } from "./ViewportModal";
@@ -28,7 +29,6 @@ import {
   NoteIndicator,
   QuickCheck,
   TitleField,
-  TypeSwitcher,
   TypeTools,
   accentRing,
 } from "./ItemTools";
@@ -54,12 +54,63 @@ function useCurrentRoutine() {
 }
 
 /**
- * Types listed in "לפי סוג" even with no items: the weekly / monthly built-ins and any tracking
- * category the user created. Untouched legacy defaults (counter, multi-daily…) still hide when empty.
+ * Types listed in the daily area of "לפי סוג" even with no items: any tracking category the user
+ * created. Untouched legacy defaults (counter, multi-daily…) still hide when empty.
  */
 function alwaysShownType(type: TriangleType): boolean {
-  if (type.id === TRI_WEEKLY || type.id === TRI_MONTHLY) return true;
   return !isDefaultTriangleId(type.id) && (type.template === "tracking" || type.template === "multi_daily");
+}
+
+interface HubRow {
+  item: Bubble;
+  type: TriangleType;
+}
+
+type PeriodicSection = Exclude<HabitSection, "daily">;
+
+/** The areas below the daily groups, each behind its own divider (frequency, not category). */
+const PERIODIC_SECTIONS: readonly {
+  id: PeriodicSection;
+  emoji: string;
+  title: string;
+  subtitle: string;
+  pill: string;
+  empty: string;
+  /** Hidden entirely while empty (zero clutter for an unused mode). */
+  hideWhenEmpty: boolean;
+}[] = [
+  {
+    id: "weekly",
+    emoji: "📅",
+    title: "שבועי",
+    subtitle: "פעם בשבוע",
+    pill: "border-violet-200 bg-violet-50 text-violet-700",
+    empty: "הגדר תדירות 'פעם בשבוע' בכל הרגל כדי שיופיע כאן",
+    hideWhenEmpty: false,
+  },
+  {
+    id: "monthly",
+    emoji: "🗓️",
+    title: "חודשי",
+    subtitle: "",
+    pill: "border-amber-200 bg-amber-50 text-amber-800",
+    empty: "הגדר תדירות 'חודשי' בכל הרגל כדי שיופיע כאן",
+    hideWhenEmpty: false,
+  },
+  {
+    id: "interval",
+    emoji: "⏱️",
+    title: "תקופתי",
+    subtitle: "כל X ימים",
+    pill: "border-teal-200 bg-teal-50 text-teal-700",
+    empty: "",
+    hideWhenEmpty: true,
+  },
+];
+
+/** Section of an item: only date-based habits (tracking / multi-daily) leave the daily area. */
+function hubSection(item: Bubble, type: TriangleType): HabitSection {
+  return supportsWeeklyTarget(type.template) ? getHabitCadenceSection(item) : "daily";
 }
 
 export function FocusHub() {
@@ -97,17 +148,29 @@ export function FocusHub() {
       return next;
     });
 
-  const groups = useMemo(() => {
-    return snapshot.triangleTypes
-      .slice()
-      .sort((a, b) => a.order_index - b.order_index)
-      .map((type) => ({
-        type,
-        items: sortByOrder(snapshot.bubbles.filter((item) => item.triangle_id === type.id && !item.archived)),
-      }))
-      .filter((group) => group.items.length > 0 || alwaysShownType(group.type));
+  // Daily / frequent items stay grouped by category; weekly, monthly and every-7+-days habits
+  // move to their own flat areas below (same item, its category shown on the row).
+  const { groups, periodic } = useMemo(() => {
+    const types = snapshot.triangleTypes.slice().sort((a, b) => a.order_index - b.order_index);
+    const byType = new Map(types.map((type) => [type.id, [] as Bubble[]]));
+    const typeById = new Map(types.map((type) => [type.id, type]));
+    const periodicRows: Record<PeriodicSection, HubRow[]> = { weekly: [], monthly: [], interval: [] };
+    for (const item of sortByOrder(snapshot.bubbles.filter((bubble) => !bubble.archived))) {
+      const type = item.triangle_id ? typeById.get(item.triangle_id) : undefined;
+      if (!type) continue;
+      const section = hubSection(item, type);
+      if (section === "daily") byType.get(type.id)?.push(item);
+      else periodicRows[section].push({ item, type });
+    }
+    return {
+      groups: types
+        .map((type) => ({ type, items: byType.get(type.id) ?? [] }))
+        .filter((group) => group.items.length > 0 || alwaysShownType(group.type)),
+      periodic: periodicRows,
+    };
   }, [snapshot.bubbles, snapshot.triangleTypes]);
-  const hasItems = groups.some((group) => group.items.length > 0);
+  const hasItems =
+    groups.some((group) => group.items.length > 0) || Object.values(periodic).some((rows) => rows.length > 0);
 
   const topicGroups = useMemo(() => {
     if (view !== "topic") return [];
@@ -127,12 +190,13 @@ export function FocusHub() {
     setPage(0);
   };
 
-  const renderCards = (type: TriangleType, items: Bubble[]) => {
+  /** `showCategory`: flat frequency areas mix categories, so each row names its own. */
+  const renderCards = (rows: HubRow[], showCategory = false) => {
     if (reordering) {
-      const ids = items.map((item) => item.id);
+      const ids = rows.map(({ item }) => item.id);
       return (
         <div className="space-y-1.5">
-          {items.map((item, index) => (
+          {rows.map(({ item, type }, index) => (
             <motion.div
               key={item.id}
               layout
@@ -140,13 +204,16 @@ export function FocusHub() {
               className="flex min-h-12 items-center gap-2 rounded-2xl border border-slate-100 bg-white py-1 pe-1.5 ps-3"
             >
               <span className="w-5 shrink-0 text-center text-[11px] font-extrabold text-slate-400">{index + 1}</span>
+              {showCategory && (
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: type.color }} aria-hidden="true" />
+              )}
               <span className="min-w-0 flex-1 truncate text-[14px] font-bold text-slate-800">
                 {item.title || "ללא שם"}
               </span>
               <ReorderButtons
                 title={item.title}
                 isFirst={index === 0}
-                isLast={index === items.length - 1}
+                isLast={index === rows.length - 1}
                 onMove={(direction) => {
                   const next = stepOrder(ids, item.id, direction);
                   if (next) reorderItems(next);
@@ -159,11 +226,12 @@ export function FocusHub() {
     }
     return (
       <div className="space-y-2">
-        {items.map((item) => (
+        {rows.map(({ item, type }) => (
           <HubCard
             key={item.id}
             item={item}
             type={type}
+            showCategory={showCategory}
             open={openId === item.id}
             onToggle={() => setOpenId((current) => (current === item.id ? null : item.id))}
             onDelete={() => setPendingDelete(item.id)}
@@ -321,7 +389,6 @@ export function FocusHub() {
         {view === "type" && groups.map(({ type, items }) => {
           const groupOpen = expanded.has(type.id);
           const tracking = supportsRoutine(type) && items.length > 0;
-          const cadence = typeCadence(type);
           const routineGroups = tracking
             ? ROUTINE_SLOTS.map((slot) => ({
                 slot,
@@ -345,11 +412,6 @@ export function FocusHub() {
                   ▼
                 </span>
                 <span className="min-w-0 truncate text-xs font-extrabold text-slate-700">{type.name}</span>
-                {cadence !== "daily" && (
-                  <span className="shrink-0 rounded-full border border-slate-200 bg-white px-1.5 text-[10px] font-bold text-slate-500">
-                    {cadence === "weekly" ? "שבועי" : "חודשי"}
-                  </span>
-                )}
                 <span
                   className="shrink-0 rounded-full px-1.5 text-[10px] font-extrabold text-slate-600"
                   style={{ background: `color-mix(in srgb, ${type.color} 16%, white)` }}
@@ -441,7 +503,7 @@ export function FocusHub() {
                                 className={`shrink-0 text-slate-400 transition-transform ${subOpen ? "rotate-180" : ""}`}
                               />
                             </button>
-                            <Drawer open={subOpen}>{renderCards(type, slotItems)}</Drawer>
+                            <Drawer open={subOpen}>{renderCards(slotItems.map((item) => ({ item, type })))}</Drawer>
                           </div>
                         );
                       })}
@@ -452,7 +514,7 @@ export function FocusHub() {
                       )}
                     </div>
                   ) : (
-                    renderCards(type, items)
+                    renderCards(items.map((item) => ({ item, type })))
                   )}
                 </div>
               </Drawer>
@@ -460,11 +522,56 @@ export function FocusHub() {
           );
         })}
 
-        {view === "type" && groups.length === 0 && (
-          <div className="grid h-40 place-items-center text-sm text-slate-400">
+        {view === "type" && groups.length === 0 && !hasItems && (
+          <div className="grid h-32 place-items-center text-sm text-slate-400">
             אין עדיין פריטים עם משולש. פריטים כלליים נשארים ברשימת המקור עד שמשייכים להם סוג.
           </div>
         )}
+
+        {view === "type" &&
+          PERIODIC_SECTIONS.map((section) => {
+            const rows = periodic[section.id];
+            if (section.hideWhenEmpty && rows.length === 0) return null;
+            const key = `section:${section.id}`;
+            const sectionOpen = expanded.has(key);
+            return (
+              <section key={key} aria-label={section.title} className="space-y-2">
+                <div className="flex items-center gap-2 pt-1">
+                  <span className="h-px min-w-3 flex-1 bg-slate-200" aria-hidden="true" />
+                  <button
+                    type="button"
+                    onClick={() => toggleSection(key)}
+                    aria-expanded={sectionOpen}
+                    className={`inline-flex h-9 max-w-[85%] shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12px] font-extrabold shadow-sm ${section.pill}`}
+                  >
+                    <span aria-hidden="true">{section.emoji}</span>
+                    <span className="truncate">
+                      {section.title}
+                      {section.subtitle && <span className="font-bold opacity-70"> · {section.subtitle}</span>}
+                    </span>
+                    <span
+                      className="shrink-0 rounded-full bg-white/80 px-1.5 text-[10px] font-extrabold"
+                      aria-label={`${rows.length} הרגלים`}
+                    >
+                      {rows.length}
+                    </span>
+                    <ChevronDown
+                      size={15}
+                      className={`shrink-0 opacity-60 transition-transform ${sectionOpen ? "rotate-180" : ""}`}
+                    />
+                  </button>
+                  <span className="h-px min-w-3 flex-1 bg-slate-200" aria-hidden="true" />
+                </div>
+                <Drawer open={sectionOpen}>
+                  {rows.length === 0 ? (
+                    <p className="rounded-xl bg-slate-50 px-3 py-2.5 text-[12px] leading-relaxed text-slate-400">{section.empty}</p>
+                  ) : (
+                    renderCards(rows, true)
+                  )}
+                </Drawer>
+              </section>
+            );
+          })}
       </div>
       <HubDeleteDialog id={pendingDelete} onClose={() => setPendingDelete(null)} />
       <HabitTopicsModal open={topicsOpen} onClose={() => setTopicsOpen(false)} />
@@ -501,6 +608,7 @@ function HubDeleteDialog({ id, onClose }: { id: string | null; onClose: () => vo
 function HubCard({
   item,
   type,
+  showCategory = false,
   open,
   onToggle,
   onDelete,
@@ -508,6 +616,8 @@ function HubCard({
 }: {
   item: Bubble;
   type: TriangleType;
+  /** Name the item's category on the row (flat weekly / monthly / periodic areas). */
+  showCategory?: boolean;
   open: boolean;
   onToggle: () => void;
   onDelete: () => void;
@@ -538,6 +648,17 @@ function HubCard({
             <span className="truncate text-[14px] font-bold text-slate-800">{item.title || "ללא שם"}</span>
             <NoteIndicator notes={item.notes} />
           </div>
+          {showCategory && (
+            <div className="mt-0.5 flex min-w-0">
+              <span
+                className="inline-flex h-5 min-w-0 max-w-full items-center gap-1 rounded-md px-1.5 text-[10px] font-extrabold"
+                style={{ background: `color-mix(in srgb, ${type.color} 13%, white)`, color: `color-mix(in srgb, ${type.color} 70%, #0f172a)` }}
+              >
+                <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: type.color }} aria-hidden="true" />
+                <span className="truncate">{type.name}</span>
+              </span>
+            </div>
+          )}
           {/* Collapsed only: once open, the tools' summary row shows this week's pill. */}
           {scorecard && !open && (
             <div className="mt-0.5 flex">
@@ -547,6 +668,11 @@ function HubCard({
           {monthCard && !open && (
             <div className="mt-0.5 flex">
               <MonthlyPills card={monthCard} />
+            </div>
+          )}
+          {supportsWeeklyTarget(type.template) && !open && (
+            <div className="mt-0.5 flex min-w-0 empty:hidden">
+              <IntervalPill item={item} />
             </div>
           )}
           {type.template === "counter" && (
@@ -591,16 +717,19 @@ function HubCard({
         <div className="border-t border-slate-100">
           <div className="space-y-2 px-3 pb-1 pt-2">
             <TitleField item={item} />
-            <div className="flex items-start justify-between gap-2">
-              <TypeSwitcher value={item.triangle_id} onChange={(id) => setTriangleType(item.id, id)} />
-              <button
-                type="button"
-                onClick={onSource}
-                className="h-8 shrink-0 rounded-full px-2 text-[11px] font-bold text-slate-400 hover:bg-slate-50"
-              >
-                לעולם המקור ‹
-              </button>
-            </div>
+            <CategoryFrequencyBar
+              item={item}
+              onTypeChange={(id) => setTriangleType(item.id, id)}
+              trailing={
+                <button
+                  type="button"
+                  onClick={onSource}
+                  className="h-8 shrink-0 rounded-full px-2 text-[11px] font-bold text-slate-400 hover:bg-slate-50"
+                >
+                  לעולם המקור ‹
+                </button>
+              }
+            />
           </div>
           <TypeTools item={item} spacious={type.template === "thought"} />
           <div className="flex px-3 pb-3">

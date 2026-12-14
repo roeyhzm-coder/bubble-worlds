@@ -136,6 +136,7 @@ interface FrequencySource {
   weekly_target?: number | null;
   weekly_frequency?: number;
   monthly_target?: number | null;
+  interval_days?: number | null;
 }
 
 /**
@@ -144,7 +145,8 @@ interface FrequencySource {
  * old choices keep working without rewriting any stored data. 7 / unset = every day, no quota.
  */
 export function effectiveWeeklyTarget(item: FrequencySource): number | null {
-  // A monthly cadence owns the habit: no weekly quota, even if an old weekly value lingers.
+  // A monthly or every-X-days cadence owns the habit: no weekly quota, even if an old value lingers.
+  if (normalizeIntervalDays(item.interval_days) !== null) return null;
   if (normalizeMonthlyTarget(item.monthly_target) !== null) return null;
   const target = normalizeWeeklyTarget(item.weekly_target);
   if (target !== null) return target;
@@ -165,10 +167,11 @@ export function weeklyTargetPatch(target: number | null): {
   weekly_target: number | null;
   weekly_frequency: number;
   monthly_target: null;
+  interval_days: null;
 } {
   const next = normalizeWeeklyTarget(target);
-  // Every day and weekly both clear the monthly cadence: exactly one cadence at a time.
-  return { weekly_target: next, weekly_frequency: next ?? 7, monthly_target: null };
+  // Every day and weekly both clear the other cadences: exactly one cadence at a time.
+  return { weekly_target: next, weekly_frequency: next ?? 7, monthly_target: null, interval_days: null };
 }
 
 /** Positive minutes (max 24h), or null. */
@@ -301,7 +304,7 @@ export const HEBREW_MONTHS = [
   "דצמבר",
 ] as const;
 
-export type Cadence = "daily" | "weekly" | "monthly";
+export type Cadence = "daily" | "weekly" | "monthly" | "interval";
 
 /** 1–4 times per calendar month, or null for "not monthly". */
 export function normalizeMonthlyTarget(value: unknown): number | null {
@@ -310,13 +313,15 @@ export function normalizeMonthlyTarget(value: unknown): number | null {
   return rounded >= 1 && rounded <= 4 ? rounded : null;
 }
 
-/** The monthly quota, or null when the habit is daily / weekly. */
-export function effectiveMonthlyTarget(item: { monthly_target?: number | null }): number | null {
+/** The monthly quota, or null when the habit is daily / weekly / every X days. */
+export function effectiveMonthlyTarget(item: { monthly_target?: number | null; interval_days?: number | null }): number | null {
+  if (normalizeIntervalDays(item.interval_days) !== null) return null;
   return normalizeMonthlyTarget(item.monthly_target);
 }
 
-/** Which of the three modes the unified cadence selector shows. */
+/** Which of the four modes the frequency control shows (every X days wins, then monthly, weekly). */
 export function habitCadence(item: FrequencySource): Cadence {
+  if (effectiveIntervalDays(item) !== null) return "interval";
   if (effectiveMonthlyTarget(item) !== null) return "monthly";
   return effectiveWeeklyTarget(item) !== null ? "weekly" : "daily";
 }
@@ -334,8 +339,9 @@ export function monthlyTargetPatch(target: number = 1): {
   monthly_target: number;
   weekly_target: null;
   weekly_frequency: number;
+  interval_days: null;
 } {
-  return { monthly_target: normalizeMonthlyTarget(target) ?? 1, weekly_target: null, weekly_frequency: 7 };
+  return { monthly_target: normalizeMonthlyTarget(target) ?? 1, weekly_target: null, weekly_frequency: 7, interval_days: null };
 }
 
 /** First day (YYYY-MM-01) of the calendar month containing `key`. */
@@ -469,4 +475,140 @@ export function monthlyAdherence(cards: readonly (MonthlyScorecard | null)[]): {
     }
   }
   return { hit, total };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Every-X-days cadence ("כל X ימים"): bubble_extras.interval_days (2–365), exclusive with the
+// weekly / monthly quotas. Measured from the last completed day, not from a calendar period.
+// ---------------------------------------------------------------------------------------------
+
+export const INTERVAL_MIN = 2;
+export const INTERVAL_MAX = 365;
+/** Quick chips of the frequency control. */
+export const INTERVAL_QUICK_OPTIONS = [2, 3, 14, 30, 90] as const;
+/** Default when switching a habit to "כל X ימים". */
+export const DEFAULT_INTERVAL_DAYS = 14;
+/** From this many days a habit leaves the daily area for "⏱️ תקופתי". */
+export const INTERVAL_SECTION_MIN = 7;
+
+/** 2–365 whole days, or null for "not every-X-days". */
+export function normalizeIntervalDays(value: unknown): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  const rounded = Math.round(value);
+  return rounded >= INTERVAL_MIN && rounded <= INTERVAL_MAX ? rounded : null;
+}
+
+export function effectiveIntervalDays(item: { interval_days?: number | null }): number | null {
+  return normalizeIntervalDays(item.interval_days);
+}
+
+/** "כל 3 ימים" / "כל 14 יום" (Hebrew counts above ten take the singular). */
+export function intervalLabel(days: number): string {
+  return days <= 10 ? `כל ${days} ימים` : `כל ${days} יום`;
+}
+
+/**
+ * Patch for the "כל X ימים" mode: sets the interval and clears the weekly / monthly quotas, with
+ * the weekly_frequency column back to 7 so the weekly streak logic stays out of the way.
+ */
+export function intervalDaysPatch(days: number = DEFAULT_INTERVAL_DAYS): {
+  interval_days: number;
+  weekly_target: null;
+  monthly_target: null;
+  weekly_frequency: number;
+} {
+  return {
+    interval_days: normalizeIntervalDays(days) ?? DEFAULT_INTERVAL_DAYS,
+    weekly_target: null,
+    monthly_target: null,
+    weekly_frequency: 7,
+  };
+}
+
+/**
+ * Where a habit is listed in "לפי סוג". Anything done more than once a week stays in "daily":
+ * every day, multi-daily, 2–7×/week and every 2–6 days. Once a week → "weekly", 1–4×/month →
+ * "monthly", every 7+ days → "interval".
+ */
+export type HabitSection = "daily" | "weekly" | "monthly" | "interval";
+
+export function getHabitCadenceSection(item: FrequencySource): HabitSection {
+  const interval = effectiveIntervalDays(item);
+  if (interval !== null) return interval >= INTERVAL_SECTION_MIN ? "interval" : "daily";
+  if (effectiveMonthlyTarget(item) !== null) return "monthly";
+  return effectiveWeeklyTarget(item) === 1 ? "weekly" : "daily";
+}
+
+export type IntervalState = "never" | "done" | "due" | "overdue";
+
+export interface IntervalStatus {
+  state: IntervalState;
+  intervalDays: number;
+  /** Most recent completed day on or before today, or null. */
+  lastDoneKey: string | null;
+  /** Whole days from lastDoneKey to today (null when never done). */
+  daysSinceLast: number | null;
+  /** intervalDays − daysSinceLast (negative once overdue; null when never done). */
+  daysRemaining: number | null;
+  label: string;
+}
+
+function dayDiff(from: string, to: string): number {
+  return Math.round((parseDay(to).getTime() - parseDay(from).getTime()) / 86_400_000);
+}
+
+/** Where an every-X-days habit stands today, measured from its last completed day. */
+export function getIntervalStatus(history: readonly string[], intervalDays: number, today: string): IntervalStatus {
+  const every = normalizeIntervalDays(intervalDays) ?? DEFAULT_INTERVAL_DAYS;
+  let last: string | null = null;
+  for (const day of history) {
+    if (DAY_KEY.test(day) && day <= today && (last === null || day > last)) last = day;
+  }
+  if (last === null) {
+    return {
+      state: "never",
+      intervalDays: every,
+      lastDoneKey: null,
+      daysSinceLast: null,
+      daysRemaining: null,
+      label: `טרם בוצע · ${intervalLabel(every)}`,
+    };
+  }
+  const since = dayDiff(last, today);
+  const remaining = every - since;
+  const state: IntervalState = since < every ? "done" : since === every ? "due" : "overdue";
+  const label =
+    state === "done"
+      ? since === 0
+        ? "✓ בוצע היום"
+        : `✓ עוד ${remaining} ${remaining === 1 ? "יום" : "ימים"}`
+      : state === "due"
+        ? `היום בתור (${intervalLabel(every)})`
+        : `עברו ${since}/${every} ימים`;
+  return { state, intervalDays: every, lastDoneKey: last, daysSinceLast: since, daysRemaining: remaining, label };
+}
+
+/** Chip colors per interval state (light only, like TIER_STYLES). */
+export const INTERVAL_STATE_STYLES: Record<IntervalState, string> = {
+  never: "bg-stone-100 text-stone-600 border-stone-300",
+  done: "bg-emerald-500/15 text-emerald-700 border-emerald-500/40",
+  due: "bg-amber-100/90 text-amber-800 border-amber-300/80",
+  overdue: "bg-rose-100/80 text-rose-700 border-rose-300/70",
+};
+
+/**
+ * Every-X-days streak in completions: consecutive check-ins at most `intervalDays` apart, ending
+ * at the last one; 0 once the last completion is more than one interval old.
+ */
+export function intervalStreak(history: readonly string[], intervalDays: number, today: string): number {
+  const every = normalizeIntervalDays(intervalDays) ?? DEFAULT_INTERVAL_DAYS;
+  const days = [...new Set(history)].filter((day) => DAY_KEY.test(day) && day <= today).sort();
+  const last = days[days.length - 1];
+  if (!last || dayDiff(last, today) > every) return 0;
+  let streak = 1;
+  for (let i = days.length - 1; i > 0; i -= 1) {
+    if (dayDiff(days[i - 1] ?? last, days[i] ?? last) > every) break;
+    streak += 1;
+  }
+  return streak;
 }

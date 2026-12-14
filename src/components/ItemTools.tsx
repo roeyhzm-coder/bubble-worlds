@@ -1,7 +1,6 @@
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Check,
-  ChevronDown,
   Plus,
   StickyNote,
   Trash2,
@@ -41,12 +40,18 @@ import {
   sessionProgress,
   trackingProgress,
 } from "../lib/tracking";
-import { effectiveMonthlyTarget, habitFrequency, monthlyScorecard, weeklyScorecard } from "../lib/weeklyTracking";
+import {
+  effectiveIntervalDays,
+  effectiveMonthlyTarget,
+  habitFrequency,
+  monthlyScorecard,
+  weeklyScorecard,
+} from "../lib/weeklyTracking";
 import { MULTI_DAILY_COLOR, WEEKDAYS, dueText, findTriangle, nextWeekdayIso } from "../lib/triangles";
 import { useApp } from "../state/AppProvider";
 import type { Bubble, ToolTemplate, TriangleType } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { HabitProfile, WeekPill } from "./HabitProfile";
+import { HabitProfile, IntervalPill, WeekPill } from "./HabitProfile";
 import { HABIT_TEMPLATES } from "../lib/habitReport";
 import { ProgressRing } from "./ProgressRing";
 
@@ -230,50 +235,6 @@ export function TrianglePicker({
           {type.name}
         </button>
       ))}
-    </div>
-  );
-}
-
-/** Compact pill showing the current triangle type; opens the full picker inline on demand. */
-export function TypeSwitcher({
-  value,
-  onChange,
-}: {
-  value: string | null;
-  onChange: (id: string | null) => void;
-}) {
-  const { snapshot } = useApp();
-  const [open, setOpen] = useState(false);
-  useEscape(open, () => setOpen(false));
-  const type = findTriangle(snapshot.triangleTypes, value);
-  const color = type?.color ?? "#94a3b8";
-  return (
-    <div>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="chip text-slate-700"
-        style={{ background: tint(color, 12), borderColor: tint(color, 45) }}
-      >
-        <span style={{ color }}>{type ? "▼" : "∅"}</span>
-        {type?.name ?? "ללא משולש"}
-        <ChevronDown
-          size={13}
-          className={`text-slate-400 transition-transform ${open ? "rotate-180" : ""}`}
-        />
-      </button>
-      <Drawer open={open}>
-        <div className="rounded-xl bg-slate-50 p-2">
-          <TrianglePicker
-            value={value}
-            onChange={(id) => {
-              onChange(id);
-              setOpen(false);
-            }}
-          />
-        </div>
-      </Drawer>
     </div>
   );
 }
@@ -799,7 +760,14 @@ function TrackingTools({
   const currentMonth = monthlyScorecard(item, todayKey())?.months[0];
   const streak = itemStreak(item);
   const baseStreak = useMemo(
-    () => computeStreak(item.tracking_history, item.streak_mode, habitFrequency(item), effectiveMonthlyTarget(item)),
+    () =>
+      computeStreak(
+        item.tracking_history,
+        item.streak_mode,
+        habitFrequency(item),
+        effectiveMonthlyTarget(item),
+        effectiveIntervalDays(item),
+      ),
     [item],
   );
   const loggedDays = new Set(item.tracking_history ?? []).size;
@@ -820,6 +788,7 @@ function TrackingTools({
         </div>
         {currentWeek && <WeekPill week={currentWeek} label="השבוע" />}
         {currentMonth && <WeekPill week={currentMonth} label="החודש" />}
+        <IntervalPill item={item} />
       </div>
 
       <div className="grid grid-cols-[7fr_3fr] gap-1.5">
@@ -1120,7 +1089,14 @@ function MultiDailyTools({ item, color }: { item: Bubble; color: string }) {
   const currentMonth = monthlyScorecard(item, todayKey())?.months[0];
   const streak = itemStreak(item);
   const baseStreak = useMemo(
-    () => computeStreak(activeDays(item), item.streak_mode, habitFrequency(item), effectiveMonthlyTarget(item)),
+    () =>
+      computeStreak(
+        activeDays(item),
+        item.streak_mode,
+        habitFrequency(item),
+        effectiveMonthlyTarget(item),
+        effectiveIntervalDays(item),
+      ),
     [item],
   );
   const routine = routineSlot(routineOf(item));
@@ -1147,6 +1123,7 @@ function MultiDailyTools({ item, color }: { item: Bubble; color: string }) {
         </div>
         {currentWeek && <WeekPill week={currentWeek} label="השבוע" />}
         {currentMonth && <WeekPill week={currentMonth} label="החודש" />}
+        <IntervalPill item={item} />
       </div>
 
       <div className="space-y-2 rounded-2xl p-2 ring-1" style={{ background: tint(accent, 10), ["--tw-ring-color" as string]: tint(accent, 35) }}>

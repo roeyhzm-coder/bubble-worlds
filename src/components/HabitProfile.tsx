@@ -1,31 +1,24 @@
 import { ChevronDown, Target } from "lucide-react";
 import { useEffect, useState } from "react";
-import { accentFill } from "../lib/accent";
 import { todayKey } from "../lib/defaults";
 import { supportsWeeklyTarget } from "../lib/habitReport";
 import { NO_TOPIC_LABEL, resolveTopic, topicKey } from "../lib/habitTopics";
 import {
-  EVERY_DAY_LABEL,
+  INTERVAL_STATE_STYLES,
   MONTH_LABELS,
-  MONTHLY_MODE_LABEL,
-  MONTHLY_TARGET_OPTIONS,
   NEW_HABIT_LABEL,
   NEW_HABIT_STYLE,
   TIER_LABELS,
   TIER_STYLES,
   WEEK_LABELS,
-  WEEKLY_MODE_LABEL,
-  WEEKLY_TARGET_OPTIONS,
-  effectiveMonthlyTarget,
-  effectiveWeeklyTarget,
-  habitCadence,
+  effectiveIntervalDays,
+  getIntervalStatus,
+  intervalLabel,
   monthlyScorecard,
   monthlyTargetLabel,
-  monthlyTargetPatch,
   normalizeDurationMin,
   weeklyScorecard,
-  weeklyTargetPatch,
-  type Cadence,
+  type IntervalStatus,
   type MonthlyScorecard,
   type WeekTier,
   type WeeklyScorecard,
@@ -176,11 +169,40 @@ export function MonthlyPills({ card }: { card: MonthlyScorecard }) {
   );
 }
 
-const CADENCE_MODES: readonly { id: Cadence; label: string }[] = [
-  { id: "daily", label: EVERY_DAY_LABEL },
-  { id: "weekly", label: WEEKLY_MODE_LABEL },
-  { id: "monthly", label: MONTHLY_MODE_LABEL },
-];
+/** An every-X-days habit's status, or null when it has no interval (or its type has no dates). */
+export function intervalStatusOf(item: Bubble, today: string = todayKey()): IntervalStatus | null {
+  const days = effectiveIntervalDays(item);
+  return days === null ? null : getIntervalStatus(item.tracking_history ?? [], days, today);
+}
+
+/** Compact status pill for an every-X-days habit ("✓ עוד 5 ימים", "עברו 16/14 ימים"…). */
+export function IntervalPill({ item }: { item: Bubble }) {
+  const status = intervalStatusOf(item);
+  if (!status) return null;
+  return (
+    <span
+      className={`inline-flex h-5 max-w-full shrink-0 items-center gap-1 truncate rounded-md border px-1.5 text-[10px] font-extrabold ${INTERVAL_STATE_STYLES[status.state]}`}
+      title={intervalLabel(status.intervalDays)}
+    >
+      <span aria-hidden="true">⏱️</span>
+      <span className="truncate">{status.label}</span>
+    </span>
+  );
+}
+
+/** Profile card of an every-X-days habit: last completion and where it stands. */
+function IntervalSummaryView({ status }: { status: IntervalStatus }) {
+  return (
+    <div className={`space-y-0.5 rounded-lg border px-2 py-1.5 text-[12px] font-bold ${INTERVAL_STATE_STYLES[status.state]}`}>
+      <div className="flex items-center gap-1 text-[11px] opacity-80">
+        <Target size={12} className="shrink-0" />
+        {intervalLabel(status.intervalDays)} (נמדד מהביצוע האחרון)
+      </div>
+      <div className="font-extrabold">{status.label}</div>
+      {status.lastDoneKey && <div className="text-[11px] opacity-80">ביצוע אחרון: {dayLabel(status.lastDoneKey)}</div>}
+    </div>
+  );
+}
 
 function DurationField({ item }: { item: Bubble }) {
   const { updateBubble } = useApp();
@@ -216,22 +238,17 @@ function DurationField({ item }: { item: Bubble }) {
 }
 
 /**
- * Habit profile: the single cadence control (every day / weekly 1–7 / monthly 1–4) (date-based templates only) with
- * its 2-week scorecard, plus topic, "why" and estimated duration. Profile fields are bubble_extras
- * keys; the frequency control also mirrors into the existing weekly_frequency column so streaks
- * agree with the target. No schema change.
+ * Habit profile: the history card of the habit's frequency (2-week / 2-month scorecard, or the
+ * every-X-days status), plus topic, "why" and estimated duration. The frequency itself is edited
+ * only in the "תדירות" control beside the category pill (FrequencyControl). No schema change.
  */
 export function HabitProfile({ item, type }: { item: Bubble; type: TriangleType }) {
   const { updateBubble, habitTopics } = useApp();
   const [open, setOpen] = useState(false);
-  const weekly = supportsWeeklyTarget(type.template);
-  const target = effectiveWeeklyTarget(item);
-  const monthly = effectiveMonthlyTarget(item);
-  const cadence = habitCadence(item);
-  // Switching back to weekly reuses the last weekly choice still on the item (the column mirror).
-  const lastWeekly = target ?? (item.weekly_frequency && item.weekly_frequency < 7 ? item.weekly_frequency : null);
-  const card = weekly ? weeklyScorecard(item, todayKey()) : null;
-  const monthCard = weekly ? monthlyScorecard(item, todayKey()) : null;
+  const dated = supportsWeeklyTarget(type.template);
+  const card = dated ? weeklyScorecard(item, todayKey()) : null;
+  const monthCard = dated ? monthlyScorecard(item, todayKey()) : null;
+  const interval = dated ? intervalStatusOf(item) : null;
   const topic = resolveTopic(habitTopics, item.habit_topic);
   const orphan = topic && !habitTopics.some((name) => topicKey(name) === topicKey(topic)) ? topic : null;
   const topicChips = orphan ? [...habitTopics, orphan] : habitTopics;
@@ -246,88 +263,17 @@ export function HabitProfile({ item, type }: { item: Bubble; type: TriangleType 
       >
         <span className="min-w-0 flex-1 truncate">
           פרופיל הרגל · {topic ?? NO_TOPIC_LABEL}
-          {weekly && target !== null ? ` · ${target}× בשבוע` : ""}
-          {weekly && monthly !== null ? ` · ${monthlyTargetLabel(monthly)}` : ""}
         </span>
         <ChevronDown size={15} className={`shrink-0 text-slate-400 transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
       {open && (
         <div className="space-y-2">
-          {weekly && (
+          {(card || monthCard || interval) && (
             <div className="space-y-2 rounded-xl bg-slate-50 p-2">
-              <div className="text-[11px] font-bold text-slate-400">תדירות</div>
-              {/* The single cadence control: every day, weekly (1–7) or monthly (1–4). */}
-              <div className="grid grid-cols-3 gap-1.5" role="radiogroup" aria-label="תדירות">
-                {CADENCE_MODES.map((mode) => {
-                  const active = cadence === mode.id;
-                  return (
-                    <button
-                      key={mode.id}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      onClick={() => {
-                        if (active) return;
-                        if (mode.id === "daily") updateBubble(item.id, weeklyTargetPatch(null));
-                        // Weekly starts from the old weekly-frequency choice when one exists, else 3.
-                        else if (mode.id === "weekly") updateBubble(item.id, weeklyTargetPatch(lastWeekly ?? 3));
-                        else updateBubble(item.id, monthlyTargetPatch(1));
-                      }}
-                      className={`h-9 min-w-0 truncate rounded-lg px-1.5 text-xs font-bold ${
-                        active ? "bg-slate-700 text-white" : "bg-white text-slate-600 ring-1 ring-slate-200"
-                      }`}
-                    >
-                      {mode.label}
-                    </button>
-                  );
-                })}
-              </div>
-              {cadence === "weekly" && (
-                <>
-                  <div className="text-[11px] font-bold text-slate-400">פעמים בשבוע (ראשון–שבת)</div>
-                  <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="פעמים בשבוע">
-                    {WEEKLY_TARGET_OPTIONS.map((n) => (
-                      <button
-                        key={n}
-                        type="button"
-                        role="radio"
-                        aria-checked={target === n}
-                        onClick={() => updateBubble(item.id, weeklyTargetPatch(n))}
-                        className={`h-8 min-w-8 rounded-lg px-2.5 text-xs font-bold ${
-                          target === n ? "text-white" : "bg-white text-slate-600 ring-1 ring-slate-200"
-                        }`}
-                        style={target === n ? accentFill(type.color) : undefined}
-                      >
-                        {n}
-                      </button>
-                    ))}
-                  </div>
-                  {card && <WeeklyScorecardView card={card} />}
-                </>
-              )}
-              {cadence === "monthly" && (
-                <>
-                  <div className="text-[11px] font-bold text-slate-400">פעמים בחודש</div>
-                  <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="פעמים בחודש">
-                    {MONTHLY_TARGET_OPTIONS.map((n) => (
-                      <button
-                        key={n}
-                        type="button"
-                        role="radio"
-                        aria-checked={monthly === n}
-                        onClick={() => updateBubble(item.id, monthlyTargetPatch(n))}
-                        className={`h-8 rounded-lg px-2.5 text-xs font-bold ${
-                          monthly === n ? "text-white" : "bg-white text-slate-600 ring-1 ring-slate-200"
-                        }`}
-                        style={monthly === n ? accentFill(type.color) : undefined}
-                      >
-                        {monthlyTargetLabel(n)}
-                      </button>
-                    ))}
-                  </div>
-                  {monthCard && <MonthlyScorecardView card={monthCard} />}
-                </>
-              )}
+              <div className="text-[11px] font-bold text-slate-400">היסטוריית תדירות (משנים בכפתור התדירות למעלה)</div>
+              {card && <WeeklyScorecardView card={card} />}
+              {monthCard && <MonthlyScorecardView card={monthCard} />}
+              {interval && <IntervalSummaryView status={interval} />}
             </div>
           )}
           <div className="space-y-1.5 rounded-xl bg-slate-50 p-2">

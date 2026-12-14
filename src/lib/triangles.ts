@@ -1,5 +1,5 @@
 // Pure (no runtime imports) so scripts/verify-tracking-types.ts loads it under Node.
-import type { ActionStep, Bubble, BubbleStatus, ToolTemplate, TrackingCadence, TriangleType } from "../types";
+import type { ActionStep, Bubble, BubbleStatus, ToolTemplate, TriangleType } from "../types";
 
 function localId(prefix: string): string {
   return `${prefix}-${crypto.randomUUID()}`;
@@ -54,36 +54,14 @@ export const DEFAULT_TRIANGLE_TYPES: TriangleType[] = [
   },
 ];
 
+/**
+ * Retired built-in cadence categories ("מעקב שבועי" / "מעקב חודשי", Dec 2026). Frequency is now a
+ * habit setting (bubble_extras), not a category: these ids are always tombstoned and any habit
+ * still pointing at one is moved to the habit tracker with its quota kept (retireCadenceTypes).
+ */
 export const TRI_WEEKLY = "tri-weekly";
 export const TRI_MONTHLY = "tri-monthly";
-
-/**
- * Built-in weekly / monthly tracking categories. Fixed ids, so two devices seeding them at the
- * same time produce the same row (merged by id), never a duplicate. counter_migrated pins the
- * template: the legacy color/name auto-upgrades must never turn them into counters.
- */
-export const BUILT_IN_TRACKING_TYPES: readonly TriangleType[] = [
-  {
-    id: TRI_WEEKLY,
-    name: "מעקב שבועי",
-    color: "#8b5cf6",
-    template: "tracking",
-    cadence: "weekly",
-    order_index: 5,
-    counter_migrated: true,
-    updated_at: 0,
-  },
-  {
-    id: TRI_MONTHLY,
-    name: "מעקב חודשי",
-    color: "#f59e0b",
-    template: "tracking",
-    cadence: "monthly",
-    order_index: 6,
-    counter_migrated: true,
-    updated_at: 0,
-  },
-];
+export const RETIRED_CADENCE_TYPE_IDS: readonly string[] = [TRI_WEEKLY, TRI_MONTHLY];
 
 const DEFAULT_IDS = new Set(DEFAULT_TRIANGLE_TYPES.map((type) => type.id));
 
@@ -91,42 +69,9 @@ export function isDefaultTriangleId(id: string): boolean {
   return DEFAULT_IDS.has(id);
 }
 
-export function asCadence(value: unknown): TrackingCadence | undefined {
-  return value === "daily" || value === "weekly" || value === "monthly" ? value : undefined;
-}
-
-/** A type's habit cadence (omitted = daily). */
-export function typeCadence(type: Pick<TriangleType, "cadence">): TrackingCadence {
-  return type.cadence ?? "daily";
-}
-
-/**
- * Idempotent: adds מעקב שבועי / מעקב חודשי once each, unless that id is tombstoned or already
- * present, or a category with that exact (trimmed) name exists. A built-in that lost its cadence
- * (written back by an older app version) gets it again.
- */
-export function ensureBuiltInTrackingTypes(
-  types: readonly TriangleType[],
-  deletedIds: Iterable<string> = [],
-): TriangleType[] {
-  const deleted = new Set(deletedIds);
-  const out = types.map((type) => {
-    const builtIn = BUILT_IN_TRACKING_TYPES.find((item) => item.id === type.id);
-    return builtIn && !type.cadence ? { ...type, cadence: builtIn.cadence } : type;
-  });
-  for (const builtIn of BUILT_IN_TRACKING_TYPES) {
-    if (deleted.has(builtIn.id)) continue;
-    if (out.some((type) => type.id === builtIn.id || type.name.trim() === builtIn.name)) continue;
-    const order_index = out.reduce((max, type) => Math.max(max, type.order_index + 1), 0);
-    out.push({ ...builtIn, order_index: Math.max(order_index, builtIn.order_index) });
-  }
-  return out;
-}
-
 /**
  * Cross-device merge of two type lists: by id, the copy with the newer `updated_at` wins (ties
- * keep `prefer`); a cadence the winner lacks (older app version) is kept from the other copy;
- * tombstoned ids are dropped on both sides. The result is normalized (defaults, built-ins,
+ * keep `prefer`); tombstoned ids are dropped on both sides. The result is normalized (defaults,
  * legacy upgrades) and has unique ids.
  */
 export function mergeTriangleTypeLists(
@@ -148,9 +93,7 @@ export function mergeTriangleTypeLists(
     const mineAt = mine.updated_at ?? 0;
     const theirAt = type.updated_at ?? 0;
     const remoteWins = theirAt > mineAt || (theirAt === mineAt && prefer === "remote");
-    const winner = remoteWins ? type : mine;
-    const loser = remoteWins ? mine : type;
-    byId.set(type.id, winner.cadence || !loser.cadence ? winner : { ...winner, cadence: loser.cadence });
+    byId.set(type.id, remoteWins ? type : mine);
   }
   return mergeTriangleTypes([...byId.values()], deleted);
 }
@@ -174,12 +117,10 @@ export function distinctTypeColor(types: readonly Pick<TriangleType, "color">[],
   return palette.find((color) => !used.has(color.toLowerCase())) ?? palette[types.length % palette.length] ?? "#94a3b8";
 }
 
-/** The weekly/monthly quota fields a habit gets when assigned to a type (see habitCadencePatch). */
-export interface CadencePatch {
-  weekly_target?: number | null;
-  monthly_target?: number | null;
-  weekly_frequency?: number;
-}
+type RetirableBubble = Pick<Bubble, "triangle_id" | "weekly_target" | "monthly_target" | "weekly_frequency"> & {
+  interval_days?: number | null;
+  extras_updated_at?: number;
+};
 
 function clampInt(value: unknown, min: number, max: number): number | null {
   if (typeof value !== "number" || !Number.isFinite(value)) return null;
@@ -188,25 +129,28 @@ function clampInt(value: unknown, min: number, max: number): number | null {
 }
 
 /**
- * Assigning a habit to a weekly category keeps (or defaults to 1) its weekly quota and clears
- * the monthly one; a monthly category does the reverse. Daily categories change nothing, so a
- * 5×/week habit inside a domain category keeps its quota. History is never touched.
+ * Idempotent cleanup of the retired cadence categories. A habit on "מעקב שבועי" keeps its weekly
+ * quota (default 1), one on "מעקב חודשי" its monthly quota (default 1); the other quotas are
+ * cleared and it moves to `fallback` (the habit tracker) with that category's color / status.
+ * Same id, history, notes and everything else untouched. Items on any other type are returned as is.
  */
-export function habitCadencePatch(
-  bubble: Pick<Bubble, "weekly_target" | "monthly_target" | "weekly_frequency">,
-  type: Pick<TriangleType, "cadence">,
-): CadencePatch {
-  const cadence = typeCadence(type);
-  if (cadence === "weekly") {
-    const legacy = clampInt(bubble.weekly_frequency, 1, 6);
-    const target = clampInt(bubble.weekly_target, 1, 7) ?? legacy ?? 1;
-    return { weekly_target: target, weekly_frequency: target, monthly_target: null };
-  }
-  if (cadence === "monthly") {
-    const target = clampInt(bubble.monthly_target, 1, 4) ?? 1;
-    return { monthly_target: target, weekly_target: null, weekly_frequency: 7 };
-  }
-  return {};
+export function retireCadenceTypes<T extends RetirableBubble>(
+  bubbles: readonly T[],
+  fallback: TriangleType | undefined,
+  now: number,
+): T[] {
+  return bubbles.map((bubble) => {
+    if (bubble.triangle_id !== TRI_WEEKLY && bubble.triangle_id !== TRI_MONTHLY) return bubble;
+    const move: Partial<Bubble> = fallback ? trianglePatch(fallback) : { triangle_id: null };
+    const quota =
+      bubble.triangle_id === TRI_WEEKLY
+        ? (() => {
+            const target = clampInt(bubble.weekly_target, 1, 7) ?? clampInt(bubble.weekly_frequency, 1, 6) ?? 1;
+            return { weekly_target: target, weekly_frequency: target, monthly_target: null };
+          })()
+        : { monthly_target: clampInt(bubble.monthly_target, 1, 4) ?? 1, weekly_target: null, weekly_frequency: 7 };
+    return { ...bubble, ...move, ...quota, interval_days: null, extras_updated_at: now };
+  });
 }
 
 export const WEEKDAYS = [
@@ -234,7 +178,6 @@ export function asTriangleTypes(value: unknown, deletedIds: Iterable<string> = [
   const parsed = value
     .filter((row): row is Record<string, unknown> => Boolean(row) && typeof row === "object")
     .map((row, index): TriangleType => {
-      const cadence = asCadence(row.cadence);
       return {
         id: typeof row.id === "string" && row.id ? row.id : localId("tri"),
         name: typeof row.name === "string" && row.name.trim() ? row.name.trim() : "סוג חדש",
@@ -243,7 +186,6 @@ export function asTriangleTypes(value: unknown, deletedIds: Iterable<string> = [
         order_index: typeof row.order_index === "number" ? row.order_index : index,
         ...(row.counter_migrated === true ? { counter_migrated: true } : {}),
         ...(row.recolor_migrated === true ? { recolor_migrated: true } : {}),
-        ...(cadence ? { cadence } : {}),
         ...(typeof row.updated_at === "number" && Number.isFinite(row.updated_at) ? { updated_at: row.updated_at } : {}),
       };
     });
@@ -304,17 +246,21 @@ export function upgradeMultiDailyTriangle(type: TriangleType): TriangleType {
 
 /**
  * Normalizes a type list: defaults that were never deleted, unique ids (the last copy of an id
- * wins), tombstoned ids dropped, legacy upgrades, then the built-in weekly / monthly types.
+ * wins), tombstoned ids dropped (the retired cadence types always), legacy upgrades. A `cadence`
+ * field written by the Dec 2026 version is dropped: frequency belongs to each habit now.
  */
 export function mergeTriangleTypes(existing: readonly TriangleType[], deletedIds: Iterable<string> = []): TriangleType[] {
-  const deleted = new Set(deletedIds);
+  const deleted = new Set([...deletedIds, ...RETIRED_CADENCE_TYPE_IDS]);
   const map = new Map<string, TriangleType>();
   for (const item of DEFAULT_TRIANGLE_TYPES) if (!deleted.has(item.id)) map.set(item.id, item);
-  for (const item of existing.map(upgradeTrackColor)) {
+  for (const raw of existing.map(upgradeTrackColor)) {
+    const { cadence: _retired, ...item } = raw as TriangleType & { cadence?: unknown };
     if (!deleted.has(item.id)) map.set(item.id, { ...map.get(item.id), ...item });
   }
-  const normalized = [...map.values()].map(upgradeCounterTriangle).map(upgradeMultiDailyTriangle);
-  return ensureBuiltInTrackingTypes(normalized, deleted).sort((a, b) => a.order_index - b.order_index);
+  return [...map.values()]
+    .map(upgradeCounterTriangle)
+    .map(upgradeMultiDailyTriangle)
+    .sort((a, b) => a.order_index - b.order_index);
 }
 
 export function asActionSteps(value: unknown): ActionStep[] {

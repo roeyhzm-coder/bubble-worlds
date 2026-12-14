@@ -1,7 +1,7 @@
 import type { ActionStep, AppSnapshot, Bubble, ColorRoles, PageLabels, WorldKind } from "../types";
 import { applyDailyRollover, asDailyTasks } from "./daily";
 import { asSuccesses } from "./successes";
-import { inferTriangleId, mergeTriangleTypes } from "./triangles";
+import { RETIRED_CADENCE_TYPE_IDS, deleteFallbackType, inferTriangleId, mergeTriangleTypes, retireCadenceTypes } from "./triangles";
 
 export const EMPTY_ITEM_TOOLS = {
   triangle_id: null as string | null,
@@ -66,12 +66,20 @@ function asWorldKind(value: unknown): WorldKind | null {
 }
 
 export function mergeSeed(snapshot: AppSnapshot): AppSnapshot {
-  const deleted = new Set(snapshot.deletedIds ?? []);
+  // The retired "מעקב שבועי" / "מעקב חודשי" types are tombstoned for good, so an older client
+  // that still seeds them sees the tombstone after its next sync and never brings them back.
+  const deleted = new Set([...(snapshot.deletedIds ?? []), ...RETIRED_CADENCE_TYPE_IDS]);
+  const triangleTypes = mergeTriangleTypes(Array.isArray(snapshot.triangleTypes) ? snapshot.triangleTypes : [], deleted);
   const categories = (Array.isArray(snapshot.categories) ? snapshot.categories : []).filter(
     (item) => !deleted.has(item.id),
   );
-  const bubbles = unstickClusteredBubbles(
-    (Array.isArray(snapshot.bubbles) ? snapshot.bubbles : []).filter((item) => !deleted.has(item.id)),
+  // Habits still on a retired cadence type move to the habit tracker, quota kept (idempotent).
+  const bubbles = retireCadenceTypes(
+    unstickClusteredBubbles(
+      (Array.isArray(snapshot.bubbles) ? snapshot.bubbles : []).filter((item) => !deleted.has(item.id)),
+    ).map((bubble) => ({ ...bubble, triangle_id: inferTriangleId(bubble) })),
+    deleteFallbackType(triangleTypes),
+    Date.now(),
   );
   return {
     categories: categories.map((category) => {
@@ -86,14 +94,12 @@ export function mergeSeed(snapshot: AppSnapshot): AppSnapshot {
     }),
     bubbles: bubbles.map((bubble) => {
       const hasChildren = bubbles.some((child) => child.parent_bubble_id === bubble.id);
-      const triangle_id = inferTriangleId(bubble);
       // `is_black_star` briefly lived on bubbles (now on daily tasks); drop the stale copy.
       const { is_black_star: _retired, ...current } = bubble as Bubble & { is_black_star?: unknown };
       return {
         ...current,
         container_type:
           asWorldKind(bubble.container_type) ?? (hasChildren ? "bubbles" : null),
-        triangle_id,
         due_at: bubble.due_at ?? null,
         due_label: bubble.due_label ?? "",
         action_done: Boolean(bubble.action_done),
@@ -109,7 +115,7 @@ export function mergeSeed(snapshot: AppSnapshot): AppSnapshot {
       return { ...labels, hub: migrateHubLabel(labels.hub) };
     })(),
     listViews: { ...snapshot.listViews },
-    triangleTypes: mergeTriangleTypes(Array.isArray(snapshot.triangleTypes) ? snapshot.triangleTypes : [], deleted),
+    triangleTypes,
     dailyTasks: applyDailyRollover(asDailyTasks(snapshot.dailyTasks), todayKey(), { deleted }),
     successes: asSuccesses(snapshot.successes).filter((item) => !deleted.has(item.id)),
     deletedIds: [...deleted],

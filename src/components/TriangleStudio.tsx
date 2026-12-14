@@ -1,33 +1,32 @@
 import { ChevronDown, ChevronUp, Plus, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { PALETTE } from "../lib/defaults";
-import { deleteFallbackType, typeCadence } from "../lib/triangles";
+import { deleteFallbackType } from "../lib/triangles";
 import { useApp } from "../state/AppProvider";
-import type { ToolTemplate, TrackingCadence, TriangleType } from "../types";
+import type { ToolTemplate, TriangleType } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { templateLabel } from "./ItemTools";
 
-/** The four plain-Hebrew frequency kinds a tracking category can have. */
-type FrequencyKind = "daily" | "multi" | "weekly" | "monthly";
+/**
+ * A category sets only how its habits are checked off, never how often: frequency (daily /
+ * weekly / monthly / every X days) is a per-habit setting in each card's "תדירות" control.
+ */
+type BehaviorKind = "regular" | "multi";
 
-const FREQUENCIES: { id: FrequencyKind; label: string; template: ToolTemplate; cadence: TrackingCadence }[] = [
-  { id: "daily", label: "יומי", template: "tracking", cadence: "daily" },
-  { id: "multi", label: "מרובה ביום", template: "multi_daily", cadence: "daily" },
-  { id: "weekly", label: "שבועי", template: "tracking", cadence: "weekly" },
-  { id: "monthly", label: "חודשי", template: "tracking", cadence: "monthly" },
+const BEHAVIORS: { id: BehaviorKind; label: string; template: ToolTemplate }[] = [
+  { id: "regular", label: "רגיל (פעם ביום/תקופה)", template: "tracking" },
+  { id: "multi", label: "מרובה ביום", template: "multi_daily" },
 ];
 
 /** The pill a type shows as selected; null for the older action / thought / counter templates. */
-function frequencyOf(type: TriangleType): FrequencyKind | null {
+function behaviorOf(type: TriangleType): BehaviorKind | null {
   if (type.template === "multi_daily") return "multi";
-  if (type.template !== "tracking") return null;
-  const cadence = typeCadence(type);
-  return cadence === "weekly" ? "weekly" : cadence === "monthly" ? "monthly" : "daily";
+  return type.template === "tracking" ? "regular" : null;
 }
 
-function frequencyLabel(type: TriangleType): string {
-  const kind = frequencyOf(type);
-  return kind ? (FREQUENCIES.find((f) => f.id === kind)?.label ?? "") : templateLabel(type.template);
+function behaviorLabel(type: TriangleType): string {
+  const kind = behaviorOf(type);
+  return kind ? (BEHAVIORS.find((b) => b.id === kind)?.label ?? "") : templateLabel(type.template);
 }
 
 function isNameTaken(types: readonly TriangleType[], selfId: string, value: string): boolean {
@@ -69,7 +68,7 @@ export function TriangleStudio({ embedded = false }: { embedded?: boolean }) {
           הוסף סוג מעקב חדש
         </button>
         <p className="px-1 text-[11px] leading-relaxed text-slate-400">
-          שם, תדירות וצבע לכל סוג. שיוך הרגל לסוג שבועי או חודשי קובע לו יעד מתאים (אפשר לשנות בפרופיל ההרגל).
+          לכל סוג: שם, צבע ואופן סימון. את התדירות (יומי, שבועי, חודשי, כל X ימים) קובעים בכל הרגל בכפתור "תדירות".
         </p>
 
         {types.map((type, index) => (
@@ -140,7 +139,7 @@ function TypeRow({
   onMove: (direction: -1 | 1) => void;
   onDelete: () => void;
 }) {
-  const kind = frequencyOf(type);
+  const kind = behaviorOf(type);
   return (
     <div className="rounded-2xl bg-white shadow-soft">
       <div className="flex min-h-12 items-center gap-0.5 pe-1 ps-2">
@@ -151,7 +150,7 @@ function TypeRow({
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-extrabold text-slate-800">{type.name}</div>
             <div className="truncate text-[11px] font-bold text-slate-400">
-              {frequencyLabel(type)} · {count} פריטים
+              {behaviorLabel(type)} · {count} פריטים
             </div>
           </div>
           <ChevronDown size={16} className={`shrink-0 text-slate-400 transition-transform ${open ? "rotate-180" : ""}`} aria-hidden="true" />
@@ -190,33 +189,28 @@ function TypeRow({
           <NameField type={type} types={types} autoFocus={autoFocus} onFocused={onFocused} onCommit={(name) => onPatch({ name })} />
 
           <div className="space-y-1.5">
-            <div className="text-[12px] font-extrabold text-slate-600">סוג תדירות</div>
-            <div role="radiogroup" aria-label="סוג תדירות" className="grid grid-cols-4 gap-1">
-              {FREQUENCIES.map((frequency) => (
+            <div className="text-[12px] font-extrabold text-slate-600">אופן סימון</div>
+            <div role="radiogroup" aria-label="אופן סימון" className="grid grid-cols-2 gap-1">
+              {BEHAVIORS.map((behavior) => (
                 <button
-                  key={frequency.id}
+                  key={behavior.id}
                   type="button"
                   role="radio"
-                  aria-checked={kind === frequency.id}
+                  aria-checked={kind === behavior.id}
                   onClick={() => {
-                    if (kind !== frequency.id) onPatch({ template: frequency.template, cadence: frequency.cadence });
+                    if (kind !== behavior.id) onPatch({ template: behavior.template });
                   }}
-                  className={`h-10 rounded-xl px-1 text-[12px] font-extrabold ${
-                    kind === frequency.id ? "bg-slate-900 text-white" : "bg-slate-50 text-slate-600 ring-1 ring-slate-200"
+                  className={`h-10 min-w-0 truncate rounded-xl px-1.5 text-[12px] font-extrabold ${
+                    kind === behavior.id ? "bg-slate-900 text-white" : "bg-slate-50 text-slate-600 ring-1 ring-slate-200"
                   }`}
                 >
-                  {frequency.label}
+                  {behavior.label}
                 </button>
               ))}
             </div>
             {!kind && (
               <p className="text-[11px] text-slate-400">
                 כרגע: {templateLabel(type.template)} (נשמר כמו שהוא; בחירה באחת האפשרויות תשנה אותו).
-              </p>
-            )}
-            {(kind === "weekly" || kind === "monthly") && (
-              <p className="text-[11px] text-slate-400">
-                הרגל שתשייך לכאן יקבל יעד {kind === "weekly" ? "שבועי" : "חודשי"} (ברירת מחדל: פעם אחת). הרגלים שכבר כאן לא משתנים.
               </p>
             )}
           </div>

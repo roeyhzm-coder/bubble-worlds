@@ -28,13 +28,9 @@ export interface TriangleType {
   counter_migrated?: boolean;
   /** Set once the legacy sky-blue habit tracker was recolored royal blue (or a color was picked by hand). */
   recolor_migrated?: boolean;
-  /** Default habit cadence of this tracking category; omitted = "daily". */
-  cadence?: TrackingCadence;
   /** ms of the last edit (JSON only): the newer copy of a type wins a cross-device merge. */
   updated_at?: number;
 }
-
-export type TrackingCadence = "daily" | "weekly" | "monthly";
 
 export type SessionOutcome = "done" | "missed";
 
@@ -115,6 +111,11 @@ export interface Bubble {
    * exclusive with weekly_target (the cadence selector clears the other one).
    */
   monthly_target?: number | null;
+  /**
+   * Habit: done once every X days (2–365), measured from the last completion; null/absent = not
+   * periodic. Mutually exclusive with weekly_target and monthly_target.
+   */
+  interval_days?: number | null;
   /** Habit: assigned topic name from the `habit_topics` catalog ("" / absent = none). */
   habit_topic?: string;
   /** Habit: why the user does it / its core benefit ("למה / התועלת"). */
@@ -146,6 +147,7 @@ export const BUBBLE_EXTRA_KEYS = [
   "order_index",
   "weekly_target",
   "monthly_target",
+  "interval_days",
   "habit_topic",
   "habit_why",
   "habit_duration_min",

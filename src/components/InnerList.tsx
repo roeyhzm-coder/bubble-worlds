@@ -18,11 +18,11 @@ import {
   NotesField,
   QuickCheck,
   TitleField,
-  TypeSwitcher,
   TypeTools,
   accentFill,
   accentRing,
 } from "./ItemTools";
+import { CategoryFrequencyBar } from "./FrequencyControl";
 
 const LIST_ACCENT = "#6366f1";
 
@@ -383,10 +383,7 @@ export function InnerList({ items }: { items: Bubble[] }) {
                 <div className="border-t border-slate-100">
                   <div className="space-y-2 px-3 pb-1 pt-2">
                     <TitleField item={item} />
-                    <TypeSwitcher
-                      value={item.triangle_id}
-                      onChange={(id) => setTriangleType(item.id, id)}
-                    />
+                    <CategoryFrequencyBar item={item} onTypeChange={(id) => setTriangleType(item.id, id)} />
                   </div>
                   {plain ? <NotesField item={item} /> : <TypeTools item={item} />}
                   <div className="flex items-center justify-between gap-2 px-3 pb-3">

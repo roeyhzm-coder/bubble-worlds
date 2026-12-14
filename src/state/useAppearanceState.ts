@@ -6,7 +6,6 @@ import {
   clearTrianglePatch,
   deleteFallbackType,
   distinctTypeColor,
-  habitCadencePatch,
   mergeTriangleTypeLists,
   trianglePatch,
   uniqueTypeName,
@@ -80,10 +79,10 @@ export function useAppearanceState(
         return;
       }
       const type = snapshotRef.current.triangleTypes.find((item) => item.id === triangleId);
-      const bubble = snapshotRef.current.bubbles.find((item) => item.id === id);
-      if (!type || !bubble) return;
-      // Same bubble id (it just moves group); a weekly / monthly type also sets the matching quota.
-      updateBubble(id, { ...trianglePatch(type), ...habitCadencePatch(bubble, type) });
+      if (!type) return;
+      // Category only (color / template / status): the habit's frequency (weekly / monthly / every
+      // X days, in bubble_extras) is a separate setting and is never touched here.
+      updateBubble(id, trianglePatch(type));
     },
     [snapshotRef, updateBubble],
   );
@@ -96,7 +95,6 @@ export function useAppearanceState(
         name: uniqueTypeName(prev.triangleTypes),
         color: distinctTypeColor(prev.triangleTypes, PALETTE),
         template: "tracking",
-        cadence: "daily",
         order_index: prev.triangleTypes.reduce((max, item) => Math.max(max, item.order_index + 1), 0),
         counter_migrated: true,
         recolor_migrated: true,
@@ -126,8 +124,7 @@ export function useAppearanceState(
         );
         const nextType = triangleTypes.find((item) => item.id === id);
         persistTriangles(triangleTypes, prev.deletedIds);
-        // Only template / color reach the items (status, tracking flag, color); a rename or a
-        // cadence change leaves every item and its quota exactly as it is.
+        // Only template / color reach the items (status, tracking flag, color); a rename leaves every item and its quota exactly as it is.
         if (!nextType || (patch.template === undefined && patch.color === undefined)) return { ...prev, triangleTypes };
         const bubbles = prev.bubbles.map((bubble) =>
           bubble.triangle_id === id ? { ...bubble, ...trianglePatch(nextType), notes: bubble.notes } : bubble,

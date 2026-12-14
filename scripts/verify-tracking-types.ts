@@ -1,23 +1,23 @@
-// Build-time checks for tracking categories (triangle_types): built-in weekly / monthly seeding,
-// cross-device merge without duplicates, tombstones, and the cadence patch on assignment.
-// Node strips the types; triangles.ts has no runtime imports.
+// Build-time checks for tracking categories (triangle_types) after frequency moved to the habit:
+// no built-in weekly / monthly categories, safe retirement of the Dec 2026 ones (tri-weekly /
+// tri-monthly), cross-device merge without duplicates, tombstones, and category changes that
+// never touch a habit's frequency. Node strips the types; triangles.ts has no runtime imports.
 import {
-  BUILT_IN_TRACKING_TYPES,
   DEFAULT_TRIANGLE_TYPES,
+  RETIRED_CADENCE_TYPE_IDS,
   TRI_MONTHLY,
   TRI_TRACK,
   TRI_WEEKLY,
   asTriangleTypes,
   deleteFallbackType,
   distinctTypeColor,
-  ensureBuiltInTrackingTypes,
-  habitCadencePatch,
   mergeTriangleTypeLists,
   mergeTriangleTypes,
+  retireCadenceTypes,
   trianglePatch,
   uniqueTypeName,
 } from "../src/lib/triangles.ts";
-import type { TriangleType } from "../src/types.ts";
+import type { Bubble, TriangleType } from "../src/types.ts";
 
 let failures = 0;
 function check(name: string, condition: boolean, detail = ""): void {
@@ -30,78 +30,97 @@ const ids = (list: readonly TriangleType[]) => list.map((type) => type.id);
 const unique = (list: readonly TriangleType[]) => new Set(ids(list)).size === list.length;
 const count = (list: readonly TriangleType[], id: string) => list.filter((type) => type.id === id).length;
 
-// ---------- ensureBuiltInTrackingTypes ----------
-const base = [...DEFAULT_TRIANGLE_TYPES];
-const seeded = ensureBuiltInTrackingTypes(base);
-check("seeds weekly + monthly once", count(seeded, TRI_WEEKLY) === 1 && count(seeded, TRI_MONTHLY) === 1);
-check("seeded cadences", seeded.find((t) => t.id === TRI_WEEKLY)?.cadence === "weekly" && seeded.find((t) => t.id === TRI_MONTHLY)?.cadence === "monthly");
-check("built-ins pinned against legacy auto-upgrades", BUILT_IN_TRACKING_TYPES.every((t) => t.counter_migrated === true && t.template === "tracking"));
-const twice = ensureBuiltInTrackingTypes(ensureBuiltInTrackingTypes(seeded));
-check("idempotent on repeated calls", twice.length === seeded.length && unique(twice));
-const tombstoned = ensureBuiltInTrackingTypes(base, [TRI_WEEKLY]);
-check("tombstoned weekly is not re-seeded", count(tombstoned, TRI_WEEKLY) === 0 && count(tombstoned, TRI_MONTHLY) === 1);
-const byName = ensureBuiltInTrackingTypes([...base, { id: "tri-user", name: "  מעקב שבועי ", color: "#000", template: "tracking", order_index: 9 }]);
-check("same-name custom type blocks the seed", count(byName, TRI_WEEKLY) === 0 && count(byName, TRI_MONTHLY) === 1);
-const renamed = ensureBuiltInTrackingTypes([...base, { ...BUILT_IN_TRACKING_TYPES[0], name: "שבועי שלי" }]);
-check("renamed built-in (same id) is not duplicated", count(renamed, TRI_WEEKLY) === 1);
-const lostCadence = ensureBuiltInTrackingTypes([...base, { ...BUILT_IN_TRACKING_TYPES[0], cadence: undefined }]);
-check("built-in cadence restored when an old client dropped it", lostCadence.find((t) => t.id === TRI_WEEKLY)?.cadence === "weekly");
-const userDaily = ensureBuiltInTrackingTypes([...base, { ...BUILT_IN_TRACKING_TYPES[0], cadence: "daily" as const }]);
-check("an explicit cadence choice on a built-in sticks", userDaily.find((t) => t.id === TRI_WEEKLY)?.cadence === "daily");
+// The Dec 2026 built-ins as an older client stored them (with the now-retired cadence field).
+const legacyWeekly = { id: TRI_WEEKLY, name: "מעקב שבועי", color: "#8b5cf6", template: "tracking", cadence: "weekly", order_index: 5, counter_migrated: true, updated_at: 0 } as TriangleType;
+const legacyMonthly = { id: TRI_MONTHLY, name: "מעקב חודשי", color: "#f59e0b", template: "tracking", cadence: "monthly", order_index: 6, counter_migrated: true, updated_at: 0 } as TriangleType;
 
-// ---------- normalize (mergeTriangleTypes / asTriangleTypes) ----------
+// ---------- no more built-in cadence categories ----------
 const normalized = mergeTriangleTypes([]);
-check("normalize adds defaults + built-ins", ids(DEFAULT_TRIANGLE_TYPES).every((id) => normalized.some((t) => t.id === id)) && count(normalized, TRI_WEEKLY) === 1);
+check("normalize adds the defaults", ids(DEFAULT_TRIANGLE_TYPES).every((id) => normalized.some((t) => t.id === id)));
+check("normalize never seeds tri-weekly / tri-monthly", count(normalized, TRI_WEEKLY) === 0 && count(normalized, TRI_MONTHLY) === 0);
+const withLegacy = mergeTriangleTypes([...DEFAULT_TRIANGLE_TYPES, legacyWeekly, legacyMonthly]);
+check("stored tri-weekly / tri-monthly are dropped", count(withLegacy, TRI_WEEKLY) === 0 && count(withLegacy, TRI_MONTHLY) === 0);
+check("retired ids are the two Dec 2026 built-ins", RETIRED_CADENCE_TYPE_IDS.length === 2 && RETIRED_CADENCE_TYPE_IDS.includes(TRI_WEEKLY) && RETIRED_CADENCE_TYPE_IDS.includes(TRI_MONTHLY));
+const userWeekly: TriangleType = { id: "tri-user", name: "מעקב שבועי", color: "#000000", template: "tracking", order_index: 9, counter_migrated: true };
+check("a user's own category named 'מעקב שבועי' (other id) is kept", count(mergeTriangleTypes([userWeekly]), "tri-user") === 1);
+const withCadence = mergeTriangleTypes([{ ...userWeekly, cadence: "weekly" } as TriangleType]);
+check("a stored cadence field is stripped (frequency is per habit)", !("cadence" in (withCadence.find((t) => t.id === "tri-user") ?? {})));
 const deletedDefault = mergeTriangleTypes(DEFAULT_TRIANGLE_TYPES, ["tri-action"]);
 check("a deleted default stays deleted", count(deletedDefault, "tri-action") === 0);
-const dupInput = mergeTriangleTypes([{ ...BUILT_IN_TRACKING_TYPES[0] }, { ...BUILT_IN_TRACKING_TYPES[0], name: "later copy" }]);
-check("duplicate ids collapse to one", count(dupInput, TRI_WEEKLY) === 1 && unique(dupInput));
-const parsed = asTriangleTypes([{ id: "tri-x", name: "x", color: "#123456", template: "tracking", cadence: "monthly", updated_at: 5, order_index: 8 }, { id: "tri-y", name: "y", cadence: "yearly" }]);
-check("parse keeps cadence + updated_at", parsed.find((t) => t.id === "tri-x")?.cadence === "monthly" && parsed.find((t) => t.id === "tri-x")?.updated_at === 5);
-check("parse drops an unknown cadence", parsed.find((t) => t.id === "tri-y")?.cadence === undefined);
-check("parse honours tombstones", count(asTriangleTypes(seeded, [TRI_MONTHLY]), TRI_MONTHLY) === 0);
-check("parse of garbage = defaults + built-ins", count(asTriangleTypes("nope"), TRI_WEEKLY) === 1);
+const dupInput = mergeTriangleTypes([userWeekly, { ...userWeekly, name: "later copy" }]);
+check("duplicate ids collapse to one (last wins)", count(dupInput, "tri-user") === 1 && unique(dupInput) && dupInput.find((t) => t.id === "tri-user")?.name === "later copy");
+const parsed = asTriangleTypes([{ id: "tri-x", name: "x", color: "#123456", template: "tracking", cadence: "monthly", updated_at: 5, order_index: 8 }, legacyWeekly]);
+check("parse keeps updated_at, drops cadence", parsed.find((t) => t.id === "tri-x")?.updated_at === 5 && !("cadence" in (parsed.find((t) => t.id === "tri-x") ?? {})));
+check("parse drops a cloud copy of tri-weekly", count(parsed, TRI_WEEKLY) === 0);
+check("parse of garbage = defaults only", unique(asTriangleTypes("nope")) && count(asTriangleTypes("nope"), TRI_WEEKLY) === 0);
 
 // ---------- cross-device merge ----------
 const phone = mergeTriangleTypes([]);
 const desktop = mergeTriangleTypes([]);
 const both = mergeTriangleTypeLists(phone, desktop);
-check("both devices seeding at once: zero duplicates", unique(both) && count(both, TRI_WEEKLY) === 1 && count(both, TRI_MONTHLY) === 1);
-const custom: TriangleType = { id: "tri-custom", name: "ריצה", color: "#22c55e", template: "tracking", cadence: "weekly", order_index: 9, counter_migrated: true, updated_at: 100 };
-const withCustom = mergeTriangleTypeLists(phone, [...desktop, custom]);
-check("a type added on the other device is kept", withCustom.some((t) => t.id === "tri-custom" && t.cadence === "weekly"));
-const newer = { ...custom, name: "ריצה ארוכה", updated_at: 200 };
-check("newer edit wins either way", mergeTriangleTypeLists([custom], [newer]).find((t) => t.id === "tri-custom")?.name === "ריצה ארוכה" && mergeTriangleTypeLists([newer], [custom]).find((t) => t.id === "tri-custom")?.name === "ריצה ארוכה");
-check("tie keeps the preferred side", mergeTriangleTypeLists([custom], [{ ...custom, name: "remote" }], [], "remote").find((t) => t.id === "tri-custom")?.name === "remote" && mergeTriangleTypeLists([custom], [{ ...custom, name: "remote" }], [], "local").find((t) => t.id === "tri-custom")?.name === "ריצה");
-const oldClient = { ...custom, cadence: undefined, updated_at: undefined, name: "ריצה" };
-check("cadence survives an old client's write (no cadence field)", mergeTriangleTypeLists([custom], [oldClient], [], "remote").find((t) => t.id === "tri-custom")?.cadence === "weekly");
-const afterDelete = mergeTriangleTypeLists([custom], [custom], ["tri-custom"]);
-check("deleted type is not resurrected by the other device", count(afterDelete, "tri-custom") === 0);
-check("merge result has unique ids", unique(mergeTriangleTypeLists([...phone, custom], [...desktop, newer, custom])));
+check("two fresh devices: zero duplicates", unique(both) && both.length === DEFAULT_TRIANGLE_TYPES.length);
+const oldClient = mergeTriangleTypeLists(phone, [...desktop, legacyWeekly, legacyMonthly], [], "remote");
+check("an old client still sending tri-weekly / tri-monthly cannot resurrect them", count(oldClient, TRI_WEEKLY) === 0 && count(oldClient, TRI_MONTHLY) === 0 && unique(oldClient));
+const custom: TriangleType = { id: "tri-custom", name: "מעקב בריאות", color: "#22c55e", template: "tracking", order_index: 9, counter_migrated: true, updated_at: 100 };
+check("a category added on the other device is kept", mergeTriangleTypeLists(phone, [...desktop, custom]).some((t) => t.id === "tri-custom"));
+const newer = { ...custom, name: "מעקב בריאות מוח", updated_at: 200 };
+check("newer edit wins either way", mergeTriangleTypeLists([custom], [newer]).find((t) => t.id === "tri-custom")?.name === "מעקב בריאות מוח" && mergeTriangleTypeLists([newer], [custom]).find((t) => t.id === "tri-custom")?.name === "מעקב בריאות מוח");
+check("tie keeps the preferred side", mergeTriangleTypeLists([custom], [{ ...custom, name: "remote" }], [], "remote").find((t) => t.id === "tri-custom")?.name === "remote" && mergeTriangleTypeLists([custom], [{ ...custom, name: "remote" }], [], "local").find((t) => t.id === "tri-custom")?.name === "מעקב בריאות");
+check("deleted category is not resurrected by the other device", count(mergeTriangleTypeLists([custom], [custom], ["tri-custom"]), "tri-custom") === 0);
+check("merge result has unique ids", unique(mergeTriangleTypeLists([...phone, custom], [...desktop, newer, custom, legacyWeekly])));
+
+// ---------- retiring tri-weekly / tri-monthly on habits ----------
+type Habit = Pick<Bubble, "id" | "title" | "notes" | "triangle_id" | "color" | "is_tracking" | "status" | "weekly_target" | "monthly_target" | "weekly_frequency" | "tracking_history" | "interval_days" | "extras_updated_at">;
+const history = ["2026-12-01", "2026-12-08"];
+const habit = (over: Partial<Habit>): Habit => ({
+  id: "h",
+  title: "ריצה",
+  notes: "הערה",
+  triangle_id: TRI_TRACK,
+  color: "#2563EB",
+  is_tracking: true,
+  status: "active_tracking",
+  weekly_target: null,
+  monthly_target: null,
+  weekly_frequency: 7,
+  tracking_history: history,
+  interval_days: null,
+  ...over,
+});
+const types = mergeTriangleTypes([]);
+const fallback = deleteFallbackType(types);
+check("fallback is the habit tracker (מעקב הרגלים)", fallback?.id === TRI_TRACK);
+const input: Habit[] = [
+  habit({ id: "w-fresh", triangle_id: TRI_WEEKLY, color: "#8b5cf6" }),
+  habit({ id: "w-3x", triangle_id: TRI_WEEKLY, weekly_target: 3, weekly_frequency: 3, monthly_target: 2 }),
+  habit({ id: "w-legacy", triangle_id: TRI_WEEKLY, weekly_frequency: 2 }),
+  habit({ id: "m-fresh", triangle_id: TRI_MONTHLY, weekly_target: 4 }),
+  habit({ id: "m-2x", triangle_id: TRI_MONTHLY, monthly_target: 2 }),
+  habit({ id: "other", triangle_id: "tri-custom", weekly_target: 5 }),
+];
+const retired = retireCadenceTypes(input, fallback, 1_000);
+const byId = (id: string) => retired.find((b) => b.id === id);
+check("no habit is left on a retired category", retired.every((b) => b.triangle_id !== TRI_WEEKLY && b.triangle_id !== TRI_MONTHLY));
+check("moved habits go to tri-track with its color", ["w-fresh", "m-fresh"].every((id) => byId(id)?.triangle_id === TRI_TRACK && byId(id)?.color === fallback?.color && byId(id)?.is_tracking === true));
+check("weekly habit with no quota → once a week", byId("w-fresh")?.weekly_target === 1 && byId("w-fresh")?.weekly_frequency === 1 && byId("w-fresh")?.monthly_target === null);
+check("weekly habit keeps 3×/week, monthly cleared", byId("w-3x")?.weekly_target === 3 && byId("w-3x")?.monthly_target === null);
+check("weekly habit keeps a legacy 2×/week column", byId("w-legacy")?.weekly_target === 2);
+check("monthly habit with no quota → once a month, weekly cleared", byId("m-fresh")?.monthly_target === 1 && byId("m-fresh")?.weekly_target === null && byId("m-fresh")?.weekly_frequency === 7);
+check("monthly habit keeps 2×/month", byId("m-2x")?.monthly_target === 2);
+check("moved habits get no interval and a fresh extras clock", ["w-fresh", "m-2x"].every((id) => byId(id)?.interval_days === null && byId(id)?.extras_updated_at === 1_000));
+check("same ids, history, title and notes untouched", retired.length === input.length && retired.every((b, i) => b.id === input[i]?.id && b.tracking_history === history && b.title === "ריצה" && b.notes === "הערה"));
+check("habits on other categories are returned untouched", byId("other") === input[5]);
+const again = retireCadenceTypes(retired, fallback, 2_000);
+check("idempotent: a second pass changes nothing", again.every((b, i) => b === retired[i]));
+
+// ---------- category vs frequency ----------
+const toCustom = trianglePatch(custom);
+check("changing category never touches frequency fields", !["weekly_target", "monthly_target", "interval_days", "weekly_frequency", "tracking_history", "id"].some((key) => key in toCustom));
+check("category patch = id + color + template behavior", toCustom.triangle_id === "tri-custom" && toCustom.color === custom.color && toCustom.is_tracking === true);
 
 // ---------- helpers ----------
 check("unique new names", uniqueTypeName([{ name: "סוג מעקב חדש" }, { name: "סוג מעקב חדש 2" }]) === "סוג מעקב חדש 3" && uniqueTypeName([]) === "סוג מעקב חדש");
 check("distinct color", distinctTypeColor([{ color: "#AAAAAA" }], ["#aaaaaa", "#bbbbbb"]) === "#bbbbbb");
-check("delete fallback = daily habit tracker", deleteFallbackType(seeded.filter((t) => t.id !== TRI_WEEKLY))?.id === TRI_TRACK);
-
-// ---------- cadence on assignment ----------
-const weeklyType = BUILT_IN_TRACKING_TYPES[0];
-const monthlyType = BUILT_IN_TRACKING_TYPES[1];
-const history = ["2026-12-01", "2026-12-03"];
-const fresh = { weekly_target: null, monthly_target: null, weekly_frequency: 7, tracking_history: history };
-const toWeekly = habitCadencePatch(fresh, weeklyType);
-check("weekly: default target 1, monthly cleared", toWeekly.weekly_target === 1 && toWeekly.monthly_target === null && toWeekly.weekly_frequency === 1);
-check("weekly: existing target kept", habitCadencePatch({ ...fresh, weekly_target: 4 }, weeklyType).weekly_target === 4);
-check("weekly: legacy 3x/week frequency kept", habitCadencePatch({ ...fresh, weekly_frequency: 3 }, weeklyType).weekly_target === 3);
-check("weekly: clears an old monthly target", habitCadencePatch({ ...fresh, monthly_target: 2 }, weeklyType).monthly_target === null);
-const toMonthly = habitCadencePatch({ ...fresh, weekly_target: 5 }, monthlyType);
-check("monthly: default target 1, weekly cleared", toMonthly.monthly_target === 1 && toMonthly.weekly_target === null && toMonthly.weekly_frequency === 7);
-check("monthly: existing target kept", habitCadencePatch({ ...fresh, monthly_target: 3 }, monthlyType).monthly_target === 3);
-const toDaily = habitCadencePatch({ ...fresh, weekly_target: 5 }, DEFAULT_TRIANGLE_TYPES[0]);
-check("daily category leaves quotas alone", Object.keys(toDaily).length === 0);
-const assigned = { ...fresh, ...trianglePatch(weeklyType), ...habitCadencePatch(fresh, weeklyType) };
-check("assignment never touches tracking history", assigned.tracking_history === history && assigned.triangle_id === TRI_WEEKLY);
-check("patch has no history / id fields", !("tracking_history" in toWeekly) && !("id" in toWeekly) && !("tracking_history" in trianglePatch(weeklyType)));
 
 if (failures) {
   console.error(`verify-tracking-types: ${failures} check(s) failed`);
