@@ -4,7 +4,8 @@ import {
   deleteCategoryRemote,
   upsertBubble,
   upsertCategory,
-  upsertSetting,
+  syncDailyTasks,
+  syncSuccesses,
 } from "../lib/supabase";
 import type { AppSnapshot, Bubble } from "../types";
 import type { Store } from "./store";
@@ -142,8 +143,8 @@ export function useUndoStack(store: Store): UndoStack {
       if (bubbleRows.removed.length) await deleteBubbleRemote(bubbleRows.removed.map((row) => row.id));
       await Promise.all(categories.removed.map((row) => deleteCategoryRemote(row.id)));
     })();
-    if (daily.changed) void upsertSetting("daily_tasks", daily.list);
-    if (wins.changed) void upsertSetting("successes", wins.list);
+    if (daily.changed) void syncDailyTasks(daily.list, deletedIds);
+    if (wins.changed) void syncSuccesses(wins.list, deletedIds);
     if (bubbleRows.changed) scheduleExtrasSync();
   }, [commit, entry, scheduleExtrasSync, snapshotRef]);
 

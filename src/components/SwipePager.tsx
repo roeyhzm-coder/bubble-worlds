@@ -86,7 +86,7 @@ export function PageSwitcher({
   const [editing, setEditing] = useState(false);
   const labels = snapshot.pageLabels;
   const barRef = useRef<HTMLDivElement>(null);
-  // Re-checked on every snapshot change and every 10 minutes (weekly / review due dates).
+  // Re-checked on every snapshot change and every 10 minutes (ladder age / review due dates).
   const [clock, setClock] = useState(() => Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setClock(Date.now()), 600_000);

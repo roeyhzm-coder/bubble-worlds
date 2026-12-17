@@ -5,15 +5,22 @@ import {
   DAY_MS,
   asOneThing,
   completeSetup,
+  confirmLadder,
   computeStaggeredSchedule,
   createDefaultOneThingState,
   getDueQueue,
   hasOneThingAlert,
   isWorldFilled,
+  ladderAgeDays,
+  ladderOf,
+  markPurposeReviewed,
   markWorldReviewed,
   mergeOneThingState,
   orderedWorldIds,
+  patchLadder,
+  patchPurpose,
   patchWorld,
+  purposeOf,
   restagger,
   withCategories,
 } from "../src/lib/oneThing.ts";
@@ -129,7 +136,7 @@ if (legacy) {
   const mergedLegacy = mergeOneThingState(edited, legacy);
   check("legacy merge: new edit wins, legacy fields kept", mergedLegacy?.worlds["cat-health"].bigPicture === "new big" && mergedLegacy?.worlds["cat-health"].smallFocus === "legacy step");
   check("legacy merge: weeklyFocus carried from either side", mergeOneThingState(fresh, legacy)?.weeklyFocus?.text === "old weekly" && mergeOneThingState(legacy, fresh)?.weeklyFocus?.text === "old weekly");
-  check("legacy weekly clock never alerts", !hasOneThingAlert(legacy, categories, NOW));
+  check("legacy payload: empty purpose and ladder defaults", purposeOf(legacy).direction === "" && ladderOf(legacy).today === "" && legacy.purposeCard === undefined);
 }
 check("parse garbage = unset", asOneThing("{oops") === undefined && asOneThing(42) === undefined);
 
@@ -138,17 +145,45 @@ const q0 = getDueQueue(undefined, categories, NOW);
 check("fresh: setup pending", !q0.setupDone && q0.filledCount === 0 && q0.worldCount === 6);
 check("alert while setup is pending", hasOneThingAlert(undefined, categories, NOW));
 check("alert while setup is pending (filled worlds)", hasOneThingAlert(patchWorld(fresh, "cat-health", { bigPicture: "x" }, NOW), categories, NOW));
-check("no alert right after setup", !hasOneThingAlert(setUp, categories, NOW));
-check("no alert 7/14 days after setup (no weekly timer)", !hasOneThingAlert(setUp, categories, NOW + 7 * DAY_MS) && !hasOneThingAlert(setUp, categories, NOW + 14 * DAY_MS));
+const filled = order.reduce((s, id) => patchWorld(s, id, { bigPicture: "x" }, NOW), setUp);
+/** Everything up to date, with the ladder confirmed at `at`. */
+const ready = (at: number) => confirmLadder(filled, at);
+check("no alert when everything is up to date", !hasOneThingAlert(ready(NOW), categories, NOW));
+check("alert while fewer than 6 worlds are filled", hasOneThingAlert(confirmLadder(setUp, NOW), categories, NOW));
+check("alert when the ladder was never updated", hasOneThingAlert(filled, categories, NOW));
+check("ladder alert exactly after 7 days", !hasOneThingAlert(ready(NOW), categories, NOW + 6 * DAY_MS) && hasOneThingAlert(ready(NOW), categories, NOW + 7 * DAY_MS));
+check("confirming the ladder clears the alert", !hasOneThingAlert(ready(NOW + 7 * DAY_MS), categories, NOW + 7 * DAY_MS));
+const purposed = patchPurpose(ready(NOW), { direction: "כיוון" }, NOW);
+check("first purpose edit schedules +90 days", day(purposeOf(purposed).nextReviewDate ?? 0) === 90);
+// Keep every world and the ladder current at day 90, so only the purpose review can alert.
+const at90 = NOW + 90 * DAY_MS;
+const current = confirmLadder(order.reduce((s, id) => markWorldReviewed(s, id, at90 - DAY_MS), purposed), at90 - DAY_MS);
+check("purpose alert on day 90, not on day 89", hasOneThingAlert(current, categories, at90) && !hasOneThingAlert(current, categories, at90 - DAY_MS));
+const reviewedPurpose = markPurposeReviewed(current, at90);
+check("purpose review clears it and sets the next one", !hasOneThingAlert(reviewedPurpose, categories, at90) && purposeOf(reviewedPurpose).lastReviewedAt === at90);
+
+// ---------- ladder: one value for both screens, merged per level ----------
+const ladderPhone = patchLadder(filled, { today: "מהטלפון" }, NOW + 1000);
+const ladderDesktop = patchLadder(filled, { week: "מהמחשב" }, NOW + 2000);
+for (const merged of [mergeOneThingState(ladderPhone, ladderDesktop), mergeOneThingState(ladderDesktop, ladderPhone)]) {
+  const l = ladderOf(merged);
+  check("ladder edits on two devices both survive", l.today === "מהטלפון" && l.week === "מהמחשב" && l.lastUpdatedAt === NOW + 2000);
+}
+const full = patchLadder(purposed, { year: "א", month: "ב", week: "ג", today: "ד" }, NOW);
+const parts = (s: typeof full | undefined) => JSON.stringify([s?.purposeCard, s?.priorityLadder]);
+check("purpose and ladder round-trip through JSON", parts(asOneThing(JSON.stringify(full))) === parts(full));
+check("older cloud copy never drops purpose or ladder", parts(mergeOneThingState(full, filled)) === parts(full) && parts(mergeOneThingState(filled, full)) === parts(full));
+check("ladder age counts calendar days", ladderAgeDays(ladderOf(full), NOW + 3 * DAY_MS) === 3 && ladderAgeDays(ladderOf(undefined), NOW) === null);
 const q1 = getDueQueue(setUp, categories, NOW + 6 * DAY_MS);
 check("caught up: next upcoming is health, 9 days left", q1.dueWorlds.length === 0 && q1.nextUpcomingWorld?.categoryId === "cat-health" && q1.nextUpcomingWorld.daysLeft === 9, JSON.stringify(q1.nextUpcomingWorld));
-check("alert exactly when the first review comes due", hasOneThingAlert(setUp, categories, NOW + 15 * DAY_MS) && !hasOneThingAlert(setUp, categories, NOW + 15 * DAY_MS - 1));
+const dueDay = NOW + 15 * DAY_MS;
+check("world alert from the morning of the review day", hasOneThingAlert(ready(dueDay - DAY_MS), categories, dueDay - 5 * 3_600_000) && !hasOneThingAlert(ready(dueDay - DAY_MS), categories, dueDay - DAY_MS));
 const later = NOW + 40 * DAY_MS;
 const q3 = getDueQueue(setUp, categories, later);
 check("40d: health, career, mind due", q3.dueWorlds.map((w) => w.categoryId).join() === "cat-health,cat-career,cat-mind", q3.dueWorlds.map((w) => w.categoryId).join());
 check("most overdue first (health 25d)", q3.dueWorlds[0].overdueDays === 25);
 check("nothing upcoming reported while a world is due", q3.nextUpcomingWorld === null);
-const afterReview = markWorldReviewed(markWorldReviewed(markWorldReviewed(setUp, "cat-health", later), "cat-career", later), "cat-mind", later);
+const afterReview = markWorldReviewed(markWorldReviewed(markWorldReviewed(ready(later), "cat-health", later), "cat-career", later), "cat-mind", later);
 check("reviewing the due worlds clears the alert", !hasOneThingAlert(afterReview, categories, later));
 check("deleted category is ignored by the queue", getDueQueue(setUp, categories.filter((c) => c.id !== "cat-health"), later).dueWorlds[0]?.categoryId === "cat-career");
 

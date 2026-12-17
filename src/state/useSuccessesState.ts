@@ -1,6 +1,6 @@
 import { useCallback, useMemo } from "react";
 import { newId } from "../lib/defaults";
-import { upsertSetting } from "../lib/supabase";
+import { syncSuccesses } from "../lib/supabase";
 import type { Bubble, Success } from "../types";
 import type { Store } from "./store";
 import type { UndoStack } from "./useUndoStack";
@@ -27,8 +27,8 @@ export function useSuccessesState(
   const { snapshotRef, mutate, commit } = store;
   const { recordUndo } = undo;
 
-  const persistSuccesses = useCallback((successes: Success[]) => {
-    void upsertSetting("successes", successes);
+  const persistSuccesses = useCallback((successes: Success[], deletedIds: string[]) => {
+    void syncSuccesses(successes, deletedIds);
     return successes;
   }, []);
 
@@ -46,7 +46,7 @@ export function useSuccessesState(
           created_at: new Date().toISOString(),
           category_name: input.category_name?.trim() ?? "",
         };
-        return { ...prev, successes: persistSuccesses([success, ...prev.successes]) };
+        return { ...prev, successes: persistSuccesses([success, ...prev.successes], prev.deletedIds) };
       });
       return id;
     },
@@ -91,7 +91,7 @@ export function useSuccessesState(
     (id: string, patch: Partial<Success>) => {
       mutate((prev) => ({
         ...prev,
-        successes: persistSuccesses(prev.successes.map((item) => (item.id === id ? { ...item, ...patch } : item))),
+        successes: persistSuccesses(prev.successes.map((item) => (item.id === id ? { ...item, ...patch } : item)), prev.deletedIds),
       }));
     },
     [mutate, persistSuccesses],
@@ -102,7 +102,7 @@ export function useSuccessesState(
       const current = snapshotRef.current;
       const success = current.successes.find((item) => item.id === id);
       const deletedIds = [...new Set([...(current.deletedIds ?? []), id])];
-      const successes = persistSuccesses(current.successes.filter((item) => item.id !== id));
+      const successes = persistSuccesses(current.successes.filter((item) => item.id !== id), deletedIds);
       const next = { ...current, successes, deletedIds };
       commit(next);
       recordUndo(`"${success?.title ?? "הצלחה"}" נמחקה מההצלחות`, current, next);

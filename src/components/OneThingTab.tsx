@@ -5,7 +5,9 @@ import {
   BUCKET_INTERVAL,
   getDueQueue,
   isWorldFilled,
+  ladderOf,
   orderedWorldIds,
+  purposeOf,
   withCategories,
   type DueQueue,
 } from "../lib/oneThing";
@@ -14,6 +16,7 @@ import type { Bubble, Category, OneThingState, OneThingWorldEntry } from "../typ
 import { ConfirmDialog } from "./ConfirmDialog";
 import { OneThingWorldPage } from "./OneThingWorldPage";
 import { daysLabel, StatusBadge, useNow } from "./oneThingParts";
+import { LadderSection, PurposeSection } from "./PurposePriorityCards";
 
 interface Toast {
   id: number;
@@ -29,6 +32,10 @@ export function OneThingTab() {
     markOneThingWorldReviewed,
     completeOneThingSetup,
     restaggerOneThing,
+    updatePurposeCard,
+    markPurposeCardReviewed,
+    updatePriorityLadder,
+    confirmPriorityLadder,
     flushOneThingSync,
   } = useApp();
   const now = useNow();
@@ -105,11 +112,30 @@ export function OneThingTab() {
       <div className={`flex h-full min-w-0 flex-col overflow-x-hidden ${openId ? "invisible" : ""}`} aria-hidden={openId ? true : undefined}>
         <div className="mx-auto w-full max-w-2xl px-3 pb-2">
           <div className="truncate text-[15px] font-extrabold text-slate-800">{snapshot.pageLabels.oneThing}</div>
-          <div className="text-[11px] text-slate-400">תמונה גדולה וסקירת עומק — עולם אחד בכל פעם</div>
+          <div className="text-[11px] text-slate-400">מטרה ← עדיפות ← פרודוקטיביות</div>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-3 scroll-clear no-scrollbar">
           <div className="mx-auto max-w-2xl space-y-3">
+            <PurposeSection
+              card={purposeOf(state)}
+              now={now}
+              onPatch={updatePurposeCard}
+              onReviewed={() => {
+                markPurposeCardReviewed();
+                showToast("נשמר! הסקירה הבאה בעוד 90 ימים");
+              }}
+            />
+            <LadderSection
+              ladder={ladderOf(state)}
+              now={now}
+              onPatch={updatePriorityLadder}
+              onConfirm={() => {
+                confirmPriorityLadder();
+                showToast("הסולם אושר לשבוע ✓");
+              }}
+            />
+
             <QueueCard
               queue={queue}
               catById={catById}
@@ -281,11 +307,21 @@ function QueueCard({
       </div>
     );
   }
+  const missing = queue.requiredCount - queue.filledCount;
+  if (missing > 0)
+    return (
+      <div className={`${shell} border-violet-200 bg-violet-50/60`}>
+        <div className="text-[14px] font-extrabold text-violet-950">
+          מולאו {queue.filledCount}/{queue.requiredCount} עולמות
+        </div>
+        <p className="mt-1 text-[12px] text-violet-900/80">כתבו תמונה גדולה או דומינו בעולמות שעוד ריקים כדי להשלים את ההקמה.</p>
+      </div>
+    );
   const next = queue.nextUpcomingWorld;
   const nextCat = next ? catById.get(next.categoryId) : undefined;
   return (
     <div className={`${shell} border-emerald-200 bg-emerald-50/70`}>
-      <div className="text-[14px] font-extrabold text-emerald-800">הכל מעודכן ✓</div>
+      <div className="text-[14px] font-extrabold text-emerald-800">סקירות העולמות מעודכנות ✓</div>
       {next && nextCat && (
         <div className="mt-1 text-[12px] font-bold text-emerald-900/75">
           הבא בתור: <span style={{ color: nextCat.color }}>{nextCat.name.trim()}</span> · בעוד {daysLabel(next.daysLeft)}

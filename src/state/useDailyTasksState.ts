@@ -13,7 +13,7 @@ import {
   updateDailyTaskDetails as applyTaskDetails,
 } from "../lib/daily";
 import { todayKey } from "../lib/defaults";
-import { upsertSetting } from "../lib/supabase";
+import { syncDailyTasks } from "../lib/supabase";
 import type { DailyTask } from "../types";
 import type { Store } from "./store";
 import type { UndoStack } from "./useUndoStack";
@@ -49,7 +49,7 @@ export function useDailyTasksState(store: Store, undo: UndoStack): DailyTasksSta
       trimBlanks: false,
       deleted: new Set(deletedIds),
     });
-    void upsertSetting("daily_tasks", next);
+    void syncDailyTasks(next, deletedIds);
     return next;
   }, []);
 

@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   completeSetup,
+  confirmLadder,
+  markPurposeReviewed,
   markWorldReviewed,
   orderedWorldIds,
+  patchLadder,
+  patchPurpose,
   patchWorld,
   restagger,
   withCategories,
   type WorldPatch,
 } from "../lib/oneThing";
 import { syncOneThing } from "../lib/supabase";
-import type { OneThingState } from "../types";
+import type { OneThingState, PriorityLevel, PurposeCard } from "../types";
 import type { Store } from "./store";
 
 /** Typing is batched: the cloud read-merge-write runs once the edits pause. */
@@ -24,6 +28,12 @@ export interface OneThingStateApi {
   completeOneThingSetup: () => void;
   /** Re-balances all review dates evenly from today. */
   restaggerOneThing: () => void;
+  updatePurposeCard: (patch: Partial<Pick<PurposeCard, "direction" | "bigWhy">>) => void;
+  /** Purpose review finished: reviewed today, next one in 90 days. */
+  markPurposeCardReviewed: () => void;
+  /** One source for both screens: the ladder card and "העדיפות #1 של היום" in daily tasks. */
+  updatePriorityLadder: (patch: Partial<Record<PriorityLevel, string>>) => void;
+  confirmPriorityLadder: () => void;
   /** Sends any pending debounced edit to the cloud right now (back button, unmount). */
   flushOneThingSync: () => void;
 }
@@ -91,14 +101,39 @@ export function useOneThingState(store: Store): OneThingStateApi {
     [apply, snapshotRef],
   );
 
+  const updatePurposeCard = useCallback(
+    (patch: Partial<Pick<PurposeCard, "direction" | "bigWhy">>) => apply((s, now) => patchPurpose(s, patch, now)),
+    [apply],
+  );
+  const markPurposeCardReviewed = useCallback(() => apply((s, now) => markPurposeReviewed(s, now), true), [apply]);
+  const updatePriorityLadder = useCallback(
+    (patch: Partial<Record<PriorityLevel, string>>) => apply((s, now) => patchLadder(s, patch, now)),
+    [apply],
+  );
+  const confirmPriorityLadder = useCallback(() => apply((s, now) => confirmLadder(s, now), true), [apply]);
+
   return useMemo(
     () => ({
+      updatePurposeCard,
+      markPurposeCardReviewed,
+      updatePriorityLadder,
+      confirmPriorityLadder,
       updateOneThingWorld,
       markOneThingWorldReviewed,
       completeOneThingSetup,
       restaggerOneThing,
       flushOneThingSync,
     }),
-    [completeOneThingSetup, flushOneThingSync, markOneThingWorldReviewed, restaggerOneThing, updateOneThingWorld],
+    [
+      completeOneThingSetup,
+      confirmPriorityLadder,
+      flushOneThingSync,
+      markOneThingWorldReviewed,
+      markPurposeCardReviewed,
+      restaggerOneThing,
+      updateOneThingWorld,
+      updatePriorityLadder,
+      updatePurposeCard,
+    ],
   );
 }

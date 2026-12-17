@@ -127,6 +127,11 @@ export interface Bubble {
    * bubble_extras entry so two devices merge per item instead of overwriting the blob.
    */
   extras_updated_at?: number;
+  /**
+   * Clock (ms) of the last change to any bw_bubbles column (title, notes, check-ins…). The table
+   * has no such column, so it travels inside the bubble_extras entry.
+   */
+  row_updated_at?: number;
 }
 
 /** Fields synced through the `bubble_extras` setting rather than bw_bubbles columns. */
@@ -157,7 +162,7 @@ export const BUBBLE_EXTRA_KEYS = [
 export type BubbleExtras = Pick<Bubble, (typeof BUBBLE_EXTRA_KEYS)[number]>;
 
 /** One bubble_extras entry on the wire: the fields plus when they last changed. */
-export type BubbleExtrasEntry = BubbleExtras & { updated_at?: number };
+export type BubbleExtrasEntry = BubbleExtras & { updated_at?: number; row_updated_at?: number };
 
 export type ColorRoles = Record<BubbleStatus, string>;
 
@@ -264,12 +269,39 @@ export interface OneThingWorldEntry {
   updatedAt: number;
 }
 
+/** "🧭 הכיוון והדלק שלי": the 90-day purpose card. */
+export interface PurposeCard {
+  /** "הכיוון שלי לתקופה". */
+  direction: string;
+  /** "הדלק שלי — Big Why". */
+  bigWhy: string;
+  lastReviewedAt: number | null;
+  /** Next 90-day review (ms); null until the card is first filled or reviewed. */
+  nextReviewDate: number | null;
+  /** ms of the last edit; the newer copy wins a cloud merge. */
+  updatedAt: number;
+}
+
+export type PriorityLevel = "year" | "month" | "week" | "today";
+
+/** "🎯 סולם עדיפויות": one top priority per level. `today` is also edited in משימות להיום. */
+export interface PriorityLadder extends Record<PriorityLevel, string> {
+  /** ms of the last edit or weekly confirmation; null = never. */
+  lastUpdatedAt: number | null;
+  /** Per-level clocks, so edits to different levels on two devices both survive. */
+  fieldUpdatedAt: Record<PriorityLevel, number>;
+}
+
 /** The `one_thing` app setting. */
 export interface OneThingState {
   /** Legacy weekly focus (retired from the UI); carried untouched when an older payload has it. */
   weeklyFocus?: OneThingWeeklyFocus;
   /** ms when the initial 6-world setup was completed (review dates were staggered then). */
   setupCompletedAt?: number | null;
+  /** Absent in older payloads and until first edited (see purposeOf). */
+  purposeCard?: PurposeCard;
+  /** Absent in older payloads and until first edited (see ladderOf). */
+  priorityLadder?: PriorityLadder;
   worlds: Record<string, OneThingWorldEntry>;
 }
 

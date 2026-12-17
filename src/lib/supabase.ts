@@ -7,16 +7,18 @@ import {
   type BubbleExtrasEntry,
   type Category,
   type ColorRoles,
+  type DailyTask,
   type HabitTopicsSetting,
   type OneThingState,
   type PageLabels,
   type RoutineTime,
+  type Success,
   type TriangleType,
   type WorldKind,
 } from "../types";
 import { asOneThing, mergeOneThingState } from "./oneThing";
 import { asBacklog, mergeBacklogTasks } from "./backlog";
-import { applyDailyRollover, asDailyTasks } from "./daily";
+import { applyDailyRollover, asDailyTasks, mergeDailyTasks } from "./daily";
 import { asHabitTopics } from "./habitTopics";
 import { toBubbleRow, toCategoryRow } from "./rows";
 import { DEFAULT_COLOR_ROLES, DEFAULT_PAGE_LABELS, migrateHubLabel, todayKey } from "./defaults";
@@ -80,10 +82,46 @@ let clientPromise: Promise<SupabaseClient> | null = null;
  * The Supabase SDK (~55 KB gzip) is loaded on first use instead of at startup, so the
  * first paint never waits for it. Resolves to null when the cloud isn't configured.
  */
-export function getClient(): Promise<SupabaseClient | null> {
+export function getAuthClient(): Promise<SupabaseClient | null> {
   if (!configured) return Promise.resolve(null);
-  clientPromise ??= import("@supabase/supabase-js").then(({ createClient }) => createClient(url, key));
+  clientPromise ??= import("@supabase/supabase-js")
+    .then(({ createClient }) =>
+      createClient(url, key, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false } }),
+    )
+    .catch((error: unknown) => {
+      // A failed chunk download must not poison every later attempt.
+      clientPromise = null;
+      throw error;
+    });
   return clientPromise;
+}
+
+let accessGranted = false;
+let cloudPulled = false;
+
+/** Opened by AuthGate only while the owner is signed in; closed, no data request can leave. */
+export function setCloudAccess(granted: boolean): void {
+  accessGranted = granted;
+  if (!granted) cloudPulled = false;
+}
+
+/** Called once the cloud was read and merged into this device; content writes wait for it. */
+export function markCloudPulled(): void {
+  cloudPulled = accessGranted;
+}
+
+/** Data client: null without a signed-in owner. */
+function getClient(): Promise<SupabaseClient | null> {
+  return accessGranted ? getAuthClient() : Promise.resolve(null);
+}
+
+/**
+ * Client for content writes: also null until the first successful pull, so a new, cleared or
+ * stale device can never write before it has seen the cloud. Edits made meanwhile stay local and
+ * go out with the sync that follows the pull.
+ */
+function getWriteClient(): Promise<SupabaseClient | null> {
+  return cloudPulled ? getClient() : Promise.resolve(null);
 }
 
 export const isCloudEnabled = configured;
@@ -142,6 +180,9 @@ function normalizeCategory(row: Category): Category {
   return { ...row, container_type: asWorldKind(row.container_type) };
 }
 
+/** Rows whose last table write is still in flight or failed. */
+const unconfirmedRows = new Set<string>();
+
 /**
  * Collects every non-default extra field, keyed by bubble id. Items that were ever edited
  * keep an entry (even when back at defaults) so a reset carries its timestamp and wins merges.
@@ -177,6 +218,8 @@ export function collectBubbleExtras(bubbles: Bubble[]): Record<string, BubbleExt
     const duration = normalizeDurationMin(bubble.habit_duration_min);
     if (duration !== null) extras.habit_duration_min = duration;
     if (bubble.extras_updated_at) extras.updated_at = bubble.extras_updated_at;
+    // Never announce a row edit the table hasn't accepted yet.
+    if (bubble.row_updated_at && !unconfirmedRows.has(bubble.id)) extras.row_updated_at = bubble.row_updated_at;
     if (Object.keys(extras).length) out[bubble.id] = extras;
   }
   return out;
@@ -270,6 +313,7 @@ function asExtrasEntry(rec: Record<string, unknown>): BubbleExtrasEntry {
       habit_why: typeof rec.habit_why === "string" ? rec.habit_why.slice(0, 2000) : "",
       habit_duration_min: normalizeDurationMin(rec.habit_duration_min),
       updated_at: typeof rec.updated_at === "number" ? rec.updated_at : undefined,
+      ...(typeof rec.row_updated_at === "number" ? { row_updated_at: rec.row_updated_at } : {}),
   };
 }
 
@@ -288,13 +332,16 @@ export function mergeExtrasMaps(
   }
   for (const [id, entry] of Object.entries(local)) {
     const other = out[id];
-    if (!other || (entry.updated_at ?? 0) >= (other.updated_at ?? 0)) out[id] = entry;
+    const winner = !other || (entry.updated_at ?? 0) >= (other.updated_at ?? 0) ? entry : other;
+    // The row clock is independent of the extras clock: the newest one always survives.
+    const rowClock = Math.max(entry.row_updated_at ?? 0, other?.row_updated_at ?? 0);
+    out[id] = rowClock ? { ...winner, row_updated_at: rowClock } : winner;
   }
   return out;
 }
 
 function normalizeBubble(row: RemoteBubble, entry?: BubbleExtrasEntry): Bubble {
-  const { updated_at, ...extras } = entry ?? {};
+  const { updated_at, row_updated_at, ...extras } = entry ?? {};
   return {
     ...row,
     title: row.title ?? "",
@@ -308,6 +355,7 @@ function normalizeBubble(row: RemoteBubble, entry?: BubbleExtrasEntry): Bubble {
     action_steps: asActionSteps(row.action_steps),
     ...(entry ? extras : {}),
     ...(updated_at ? { extras_updated_at: updated_at } : {}),
+    ...(row_updated_at ? { row_updated_at } : {}),
   };
 }
 
@@ -319,8 +367,10 @@ export async function fetchRemoteSnapshot(): Promise<AppSnapshot | null> {
     supabase.from(BW_TABLES.bubbles).select("*"),
     supabase.from(BW_TABLES.settings).select("*"),
   ]);
-  if (cats.error || bubs.error) {
-    console.warn("Supabase fetch failed, using local fallback", cats.error ?? bubs.error);
+  // A failed settings read must fail the whole pull: treating it as "empty" would let the sync that
+  // follows push this device's tasks and successes over the cloud's.
+  if (cats.error || bubs.error || settings.error) {
+    console.warn("Supabase fetch failed, using local fallback", cats.error ?? bubs.error ?? settings.error);
     return null;
   }
   const map = Object.fromEntries(
@@ -400,7 +450,7 @@ let oneThingChain: Promise<unknown> = Promise.resolve();
 export function syncOneThing(local: OneThingState | undefined): Promise<string | null> {
   const run = oneThingChain.then(async (): Promise<string | null> => {
     if (!local) return null;
-    const supabase = await getClient();
+    const supabase = await getWriteClient();
     if (!supabase) return null;
     const { data, error } = await supabase
       .from(BW_TABLES.settings)
@@ -434,17 +484,19 @@ function readBacklog(value: unknown): BacklogSetting | undefined {
 }
 
 export async function upsertCategory(category: Category): Promise<void> {
-  const supabase = await getClient();
+  const supabase = await getWriteClient();
   if (!supabase) return;
   const { error } = await supabase.from(BW_TABLES.categories).upsert(toCategoryRow(category));
   if (error) console.warn("upsert category", error.message);
 }
 
 export async function upsertBubble(bubble: Bubble): Promise<void> {
-  const supabase = await getClient();
+  unconfirmedRows.add(bubble.id);
+  const supabase = await getWriteClient();
   if (!supabase) return;
   const { error } = await supabase.from(BW_TABLES.bubbles).upsert(toBubbleRow(bubble));
   if (error) console.warn("upsert bubble", error.message);
+  else unconfirmedRows.delete(bubble.id);
 }
 
 export async function deleteCategoryRemote(id: string): Promise<void> {
@@ -463,7 +515,7 @@ export async function deleteBubbleRemote(ids: string | string[]): Promise<void> 
 }
 
 export async function upsertSetting(key: string, value: unknown): Promise<void> {
-  const supabase = await getClient();
+  const supabase = await getWriteClient();
   if (!supabase) return;
   await supabase.from(BW_TABLES.settings).upsert({ key, value });
 }
@@ -478,7 +530,7 @@ let extrasChain: Promise<unknown> = Promise.resolve();
  */
 export function syncBubbleExtras(bubbles: Bubble[], deletedIds: string[] = []): Promise<string | null> {
   const run = extrasChain.then(async (): Promise<string | null> => {
-    const supabase = await getClient();
+    const supabase = await getWriteClient();
     if (!supabase) return null;
     const { data, error } = await supabase
       .from(BW_TABLES.settings)
@@ -514,7 +566,7 @@ export function syncTriangleTypes(
   deletedIds: string[] = [],
 ): Promise<{ error: string | null; merged: TriangleType[] | null }> {
   const run = triangleChain.then(async () => {
-    const supabase = await getClient();
+    const supabase = await getWriteClient();
     if (!supabase) return { error: null, merged: null };
     const { data, error } = await supabase
       .from(BW_TABLES.settings)
@@ -588,7 +640,7 @@ let topicsChain: Promise<unknown> = Promise.resolve();
 export function syncHabitTopics(local: HabitTopicsSetting | undefined): Promise<string | null> {
   const run = topicsChain.then(async (): Promise<string | null> => {
     if (!local) return null;
-    const supabase = await getClient();
+    const supabase = await getWriteClient();
     if (!supabase) return null;
     const { data, error } = await supabase
       .from(BW_TABLES.settings)
@@ -621,7 +673,7 @@ let backlogChain: Promise<unknown> = Promise.resolve();
 export function syncBacklog(local: BacklogSetting | undefined): Promise<string | null> {
   const run = backlogChain.then(async (): Promise<string | null> => {
     if (!local) return null;
-    const supabase = await getClient();
+    const supabase = await getWriteClient();
     if (!supabase) return null;
     const { data, error } = await supabase
       .from(BW_TABLES.settings)
@@ -645,6 +697,56 @@ export function syncBacklog(local: BacklogSetting | undefined): Promise<string |
   return run;
 }
 
+interface ListJob<T> {
+  items: T[];
+  deletedIds: string[];
+}
+
+/**
+ * Read-merge-write of a list setting. Calls are serialized, and while one is running only the
+ * latest list waits (typing never piles up requests). Nothing is written when the read fails.
+ */
+function listSync<T>(key: string, merge: (local: T[], remote: unknown, deleted: Set<string>) => T[]) {
+  let chain: Promise<unknown> = Promise.resolve();
+  let pending: ListJob<T> | null = null;
+  return (items: T[], deletedIds: string[] = []): Promise<string | null> => {
+    pending = { items, deletedIds };
+    const run = chain.then(async (): Promise<string | null> => {
+      const job = pending;
+      pending = null;
+      if (!job) return null;
+      const supabase = await getWriteClient();
+      if (!supabase) return null;
+      const { data, error } = await supabase.from(BW_TABLES.settings).select("value").eq("key", key).maybeSingle();
+      if (error) {
+        console.warn(`${key} read failed; skipping write`, error.message);
+        return error.message;
+      }
+      const remote = (data as { value?: unknown } | null)?.value;
+      const merged = merge(job.items, remote, new Set(job.deletedIds));
+      if (JSON.stringify(remote) === JSON.stringify(merged)) return null;
+      const { error: writeError } = await supabase.from(BW_TABLES.settings).upsert({ key, value: merged });
+      if (writeError) console.warn(`${key} write failed`, writeError.message);
+      return writeError?.message ?? null;
+    });
+    chain = run.catch(() => null);
+    return run;
+  };
+}
+
+/** daily_tasks: per task the newer `updated_at` wins; tasks only the cloud knows are kept. */
+export const syncDailyTasks = listSync<DailyTask>("daily_tasks", (local, remote, deleted) =>
+  mergeDailyTasks(asDailyTasks(remote), local, deleted),
+);
+
+/** successes: this device's copy wins per id; wins only the cloud knows are kept. */
+export const syncSuccesses = listSync<Success>("successes", (local, remote, deleted) => {
+  const known = new Set(local.map((item) => item.id));
+  return [...local, ...asSuccesses(remote).filter((item) => !known.has(item.id) && !deleted.has(item.id))].sort(
+    (a, b) => b.created_at.localeCompare(a.created_at),
+  );
+});
+
 export async function upsertColorRoles(colorRoles: ColorRoles): Promise<void> {
   return upsertSetting("color_roles", colorRoles);
 }
@@ -664,19 +766,17 @@ export async function pushSnapshotToCloud(snapshot: AppSnapshot): Promise<PushRe
     bubbles: snapshot.bubbles.length,
     errors: [],
   };
-  const supabase = await getClient();
+  const supabase = await getWriteClient();
   if (!supabase) {
-    result.errors.push("הענן לא מוגדר (חסרים URL או anon key)");
+    result.errors.push("אין חיבור מאומת לענן");
     return result;
   }
   const client = supabase;
-  // triangle_types goes through its own read-merge-write (syncTriangleTypes) below.
+  // Lists and per-item settings go through their own read-merge-write below, never blind.
   const settings = [
     { key: "color_roles", value: snapshot.colorRoles },
     { key: "page_labels", value: snapshot.pageLabels },
     { key: "list_views", value: snapshot.listViews },
-    { key: "daily_tasks", value: snapshot.dailyTasks },
-    { key: "successes", value: snapshot.successes },
   ];
   // Categories first so bubbles never reference a missing parent row.
   if (snapshot.categories.length) {
@@ -684,11 +784,17 @@ export async function pushSnapshotToCloud(snapshot: AppSnapshot): Promise<PushRe
     if (error) result.errors.push(`עולמות: ${error.message}`);
   }
   if (snapshot.bubbles.length) {
+    for (const bubble of snapshot.bubbles) unconfirmedRows.add(bubble.id);
     const { error } = await client.from(BW_TABLES.bubbles).upsert(snapshot.bubbles.map(toBubbleRow));
     if (error) result.errors.push(`בועות: ${error.message}`);
+    else for (const bubble of snapshot.bubbles) unconfirmedRows.delete(bubble.id);
   }
   const { error: settingsError } = await client.from(BW_TABLES.settings).upsert(settings);
   if (settingsError) result.errors.push(`הגדרות: ${settingsError.message}`);
+  const dailyError = await syncDailyTasks(snapshot.dailyTasks, snapshot.deletedIds);
+  if (dailyError) result.errors.push(`משימות יומיות: ${dailyError}`);
+  const successesError = await syncSuccesses(snapshot.successes, snapshot.deletedIds);
+  if (successesError) result.errors.push(`הצלחות: ${successesError}`);
   const extrasError = await syncBubbleExtras(snapshot.bubbles, snapshot.deletedIds);
   if (extrasError) result.errors.push(`נתוני פריטים: ${extrasError}`);
   const tombstoneError = await syncDeletedIds(snapshot.deletedIds);
@@ -719,9 +825,11 @@ export async function forcePushSnapshotToCloud(snapshot: AppSnapshot): Promise<P
   };
   const client = await getClient();
   if (!client) {
-    result.errors.push("הענן לא מוגדר (חסרים URL או anon key)");
+    result.errors.push("אין חיבור מאומת לענן");
     return result;
   }
+  // Every row is written right here, so its clock may be announced together with it.
+  for (const bubble of snapshot.bubbles) unconfirmedRows.delete(bubble.id);
   const settings = [
     { key: "color_roles", value: snapshot.colorRoles },
     { key: "page_labels", value: snapshot.pageLabels },

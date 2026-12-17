@@ -1,9 +1,11 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowRight, CalendarClock, Check, ChevronDown, ExternalLink, Quote, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BIG_ANSWERS_HELP } from "../lib/helpContent";
 import { BUCKET_INTERVAL, focusingQuestion } from "../lib/oneThing";
 import type { Bubble, Category, OneThingBucket, OneThingWorldEntry } from "../types";
-import { dateInputValue, daysLabel, shortDate, StatusBadge, useDraft } from "./oneThingParts";
+import { HelpPopover } from "./HelpPopover";
+import { AutoGrowTextarea, dateInputValue, daysLabel, shortDate, StatusBadge, useDraft } from "./oneThingParts";
 import type { WorldPatch } from "../lib/oneThing";
 
 const INTERVAL_CHIPS = [30, 60, 90] as const;
@@ -28,42 +30,6 @@ function bubbleLabel(bubble: Bubble): string {
   return bubble.title.trim() || "(ללא כותרת)";
 }
 
-/** Long-form writing area that grows with its text (no inner scrollbar on mobile). */
-function AutoGrowTextarea({
-  value,
-  onChange,
-  onBlur,
-  placeholder,
-  label,
-  className,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  onBlur: () => void;
-  placeholder: string;
-  label: string;
-  className: string;
-}) {
-  const ref = useRef<HTMLTextAreaElement>(null);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight}px`;
-  }, [value]);
-  return (
-    <textarea
-      ref={ref}
-      dir="auto"
-      value={value}
-      aria-label={label}
-      placeholder={placeholder}
-      onChange={(e) => onChange(e.target.value)}
-      onBlur={onBlur}
-      className={`block w-full resize-none overflow-hidden outline-none placeholder:text-slate-400 ${className}`}
-    />
-  );
-}
 
 function SavedMark({ saving }: { saving: boolean }) {
   return (
@@ -213,9 +179,12 @@ export function OneThingWorldPage({
           className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-soft"
           style={{ borderTopColor: accent, borderTopWidth: 3 }}
         >
-          <div className="flex items-center justify-between gap-2 px-4 pt-3">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3">
             <h3 className="text-[14px] font-extrabold text-slate-800">🧭 התמונה הגדולה</h3>
-            <SavedMark saving={big.saving} />
+            <HelpPopover {...BIG_ANSWERS_HELP} label="פרוטוקול תשובות גדולות" />
+            <span className="ms-auto">
+              <SavedMark saving={big.saving} />
+            </span>
           </div>
           <AutoGrowTextarea
             value={big.value}

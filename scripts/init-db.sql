@@ -1,5 +1,7 @@
 -- עולמות — סכמת מסד נתונים מבודדת (קידומת bw_)
 -- בטוח להרצה בפרויקט Supabase משותף: לא נוגע בטבלאות של אפליקציות אחרות.
+-- הסקריפט מפעיל RLS בלי שום policy, כלומר הכל חסום עד שמריצים supabase/rls_lockdown.sql.
+-- This script never opens access: RLS is enabled with no policies until rls_lockdown.sql runs.
 
 create extension if not exists pgcrypto;
 
@@ -72,9 +74,7 @@ create table if not exists public.bw_successes (
 );
 
 alter table public.bw_successes enable row level security;
-drop policy if exists bw_successes_all on public.bw_successes;
-create policy bw_successes_all on public.bw_successes
-  for all using (true) with check (true);
+alter table public.bw_daily_tasks enable row level security;
 
 create index if not exists bw_bubbles_category_idx on public.bw_bubbles (category_id);
 create index if not exists bw_bubbles_parent_idx on public.bw_bubbles (parent_bubble_id);
@@ -83,17 +83,6 @@ alter table public.bw_categories enable row level security;
 alter table public.bw_bubbles enable row level security;
 alter table public.bw_app_settings enable row level security;
 
-drop policy if exists bw_categories_all on public.bw_categories;
-create policy bw_categories_all on public.bw_categories
-  for all using (true) with check (true);
-
-drop policy if exists bw_bubbles_all on public.bw_bubbles;
-create policy bw_bubbles_all on public.bw_bubbles
-  for all using (true) with check (true);
-
-drop policy if exists bw_app_settings_all on public.bw_app_settings;
-create policy bw_app_settings_all on public.bw_app_settings
-  for all using (true) with check (true);
 
 do $$
 begin

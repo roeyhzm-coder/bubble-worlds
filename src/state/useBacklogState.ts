@@ -8,7 +8,7 @@ import {
 } from "../lib/backlog";
 import { applyDailyRollover, ensureDateSlots } from "../lib/daily";
 import { todayKey } from "../lib/defaults";
-import { syncBacklog, upsertSetting } from "../lib/supabase";
+import { syncBacklog, syncDailyTasks } from "../lib/supabase";
 import type { AppSnapshot, BacklogSetting, BacklogTask } from "../types";
 import type { Store } from "./store";
 
@@ -126,7 +126,7 @@ export function useBacklogState(store: Store): BacklogState {
       if (!result.ok) return result.reason;
       const dailyTasks = applyDailyRollover(result.dailyTasks, today, { trimBlanks: false, deleted });
       commit({ ...prev, dailyTasks, backlog: result.backlog }, 1500);
-      void upsertSetting("daily_tasks", dailyTasks);
+      void syncDailyTasks(dailyTasks, prev.deletedIds);
       flushSync();
       return "ok";
     },

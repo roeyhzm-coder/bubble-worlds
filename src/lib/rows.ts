@@ -7,7 +7,7 @@ import { BUBBLE_EXTRA_KEYS, type Bubble, type Category } from "../types.ts";
  * stray field on a local bubble (e.g. the retired `is_black_star`) can never reach PostgREST.
  * The schema is frozen: new item fields go in BUBBLE_EXTRA_KEYS (the bubble_extras setting).
  */
-const BUBBLE_COLUMNS = [
+export const BUBBLE_COLUMNS = [
   "id",
   "parent_bubble_id",
   "category_id",
@@ -48,12 +48,12 @@ export type BubbleRow = Pick<Bubble, (typeof BUBBLE_COLUMNS)[number]>;
 export type CategoryRow = Pick<Category, (typeof CATEGORY_COLUMNS)[number]>;
 
 /**
- * Compile-time guard: every Bubble field must be a column, an extras key, or the local clock.
+ * Compile-time guard: every Bubble field must be a column, an extras key, or a local clock.
  * Adding a field to Bubble without registering it in BUBBLE_EXTRA_KEYS fails the build.
  */
 type UnroutedBubbleField = Exclude<
   keyof Bubble,
-  (typeof BUBBLE_COLUMNS)[number] | (typeof BUBBLE_EXTRA_KEYS)[number] | "extras_updated_at"
+  (typeof BUBBLE_COLUMNS)[number] | (typeof BUBBLE_EXTRA_KEYS)[number] | "extras_updated_at" | "row_updated_at"
 >;
 const bubbleFieldsRouted: [UnroutedBubbleField] extends [never] ? true : UnroutedBubbleField = true;
 void bubbleFieldsRouted;

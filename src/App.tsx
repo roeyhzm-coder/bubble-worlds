@@ -1,13 +1,17 @@
-import { AlertTriangle, Cloud, CloudOff, CloudUpload, Download, Loader2, Plus } from "lucide-react";
-import { Suspense, lazy, useEffect, useState, type ReactElement } from "react";
+import { AlertTriangle, Cloud, CloudOff, CloudUpload, Download, Loader2, LogOut, Plus, Upload } from "lucide-react";
+import { Suspense, lazy, useEffect, useRef, useState, type ReactElement } from "react";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { DailyTasks } from "./components/DailyTasks";
 import { FocusHub } from "./components/FocusHub";
 import { PageSwitcher, SwipePager } from "./components/SwipePager";
 import { UndoToast } from "./components/UndoToast";
 import { WorldMap } from "./components/WorldMap";
+import { signOutOwner } from "./lib/auth";
+import { countContent, type PushSafetyReport } from "./lib/pushSafety";
+import { readBackup } from "./lib/storage";
 import { useMobileKeyboardScroll } from "./lib/useMobileKeyboardScroll";
 import { useApp } from "./state/AppProvider";
+import type { AppSnapshot } from "./types";
 
 // Secondary pages and the editor sheet load on first use to keep startup light on mobile.
 const Successes = lazy(() => import("./components/Successes").then((m) => ({ default: m.Successes })));
@@ -15,6 +19,34 @@ const OneThingTab = lazy(() => import("./components/OneThingTab").then((m) => ({
 const EditDrawer = lazy(() => import("./components/EditDrawer").then((m) => ({ default: m.EditDrawer })));
 
 const LAZY_PAGES = new Set([3, 4]);
+
+const HEADER_ICON =
+  "grid h-8 w-8 shrink-0 place-items-center rounded-full bg-white text-slate-600 shadow-sm ring-1 ring-slate-200 active:scale-95 disabled:opacity-50";
+
+/** Cloud vs. device counts; risky drops are highlighted. */
+function PushDiffTable({ report }: { report: PushSafetyReport }) {
+  const rows = report.rows.filter((row) => row.cloud > 0 || row.device > 0);
+  return (
+    <table className="mt-3 w-full overflow-hidden rounded-xl bg-slate-50 text-[12px]">
+      <thead>
+        <tr className="text-[11px] text-slate-400">
+          <th className="px-2.5 py-1.5 text-start font-bold">סוג</th>
+          <th className="px-2 py-1.5 text-center font-bold">בענן</th>
+          <th className="px-2 py-1.5 text-center font-bold">במכשיר</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((row) => (
+          <tr key={row.key} className={row.risky ? "bg-rose-50 font-extrabold text-rose-700" : "text-slate-600"}>
+            <td className="px-2.5 py-1">{row.label}</td>
+            <td className="px-2 py-1 text-center">{row.cloud}</td>
+            <td className="px-2 py-1 text-center">{row.device}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
 
 function PageSkeleton() {
   return (
@@ -36,11 +68,15 @@ export default function App() {
     cloud,
     requestCreate,
     addDailyTask,
+    snapshot,
     syncing,
     lastPush,
+    checkPush,
     pushToCloud,
     forcePushLocalToCloud,
     exportBackup,
+    restoreBackup,
+    flushOneThingSync,
     navLock,
     composer,
   } = useApp();
@@ -50,6 +86,13 @@ export default function App() {
   const [editorUsed, setEditorUsed] = useState(false);
   const [forceOpen, setForceOpen] = useState(false);
   const [forcing, setForcing] = useState(false);
+  const [checking, setChecking] = useState(false);
+  /** Set when a push would shrink cloud data: nothing is written until it is confirmed. */
+  const [guard, setGuard] = useState<{ mode: "push" | "force"; report: PushSafetyReport } | null>(null);
+  const [restoreCandidate, setRestoreCandidate] = useState<AppSnapshot | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
   const syncFailed = cloud && lastPush !== null && !lastPush.ok;
 
   useEffect(() => {
@@ -67,21 +110,48 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  const handlePush = async () => {
-    if (syncing) return;
+  const runPush = async () => {
+    setGuard(null);
     const result = await pushToCloud();
     setNotice(
       result.ok
-        ? `נדחף לענן: ${result.categories} עולמות, ${result.bubbles} בועות`
+        ? `סונכרן עם הענן: ${result.categories} עולמות, ${result.bubbles} בועות`
         : `הדחיפה נכשלה: ${result.errors[0] ?? "שגיאה לא ידועה"}`,
     );
   };
 
-  const handleForcePush = async () => {
+  const handlePush = async () => {
+    if (syncing || checking) return;
+    setChecking(true);
+    try {
+      const check = await checkPush();
+      if (!check.ok) setNotice(check.error);
+      else if (check.report.risky) setGuard({ mode: "push", report: check.report });
+      else await runPush();
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const handleForcePush = async (confirmed = false) => {
     if (forcing) return;
     setForcing(true);
     try {
+      if (!confirmed) {
+        const check = await checkPush();
+        if (!check.ok) {
+          setForceOpen(false);
+          setNotice(check.error);
+          return;
+        }
+        if (check.report.risky) {
+          setForceOpen(false);
+          setGuard({ mode: "force", report: check.report });
+          return;
+        }
+      }
       const result = await forcePushLocalToCloud();
+      setGuard(null);
       if (result.ok) {
         setForceOpen(false);
         setNotice("הענן עודכן בהצלחה לפי המכשיר הזה");
@@ -98,6 +168,46 @@ export default function App() {
     setNotice("קובץ גיבוי נשמר במכשיר");
   };
 
+  const handleBackupFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const read = readBackup(await file.text());
+      if (read.ok) setRestoreCandidate(read.snapshot);
+      else setNotice(read.error);
+    } catch {
+      setNotice("לא ניתן לקרוא את הקובץ");
+    }
+  };
+
+  const handleRestore = async () => {
+    if (!restoreCandidate || restoring) return;
+    setRestoring(true);
+    try {
+      const result = await restoreBackup(restoreCandidate);
+      setRestoreCandidate(null);
+      setNotice(result.ok ? "הגיבוי שוחזר וסונכרן לענן" : `השחזור לא הושלם: ${result.errors[0] ?? "שגיאה לא ידועה"}`);
+    } finally {
+      setRestoring(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    flushOneThingSync();
+    try {
+      await signOutOwner();
+    } catch (error) {
+      console.warn("sign out failed", error);
+      setNotice("ההתנתקות נכשלה. נסו שוב.");
+    } finally {
+      setSigningOut(false);
+    }
+  };
+
+  const restoreCounts = restoreCandidate ? countContent(restoreCandidate) : null;
+  const deviceCounts = restoreCandidate ? countContent(snapshot) : null;
+
   const lazyPage = (index: number, node: ReactElement) =>
     LAZY_PAGES.has(index) && !visited.has(index) ? <PageSkeleton /> : <Suspense fallback={<PageSkeleton />}>{node}</Suspense>;
 
@@ -108,7 +218,7 @@ export default function App() {
           <div className="text-lg font-extrabold tracking-tight text-slate-800">
             עולמות
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-end gap-1.5">
             {syncFailed ? (
               <button
                 type="button"
@@ -121,15 +231,18 @@ export default function App() {
                 שגיאת סנכרון
               </button>
             ) : (
-              <div className="flex items-center gap-1 text-[11px] text-slate-400">
+              <div
+                className="flex items-center gap-1 text-[11px] text-slate-400"
+                title={cloud ? "סנכרון בענן" : "שמירה מקומית"}
+              >
                 {cloud ? <Cloud size={12} /> : <CloudOff size={12} />}
-                {cloud ? "סנכרון בענן" : "שמירה מקומית"}
+                <span className="sr-only sm:not-sr-only">{cloud ? "סנכרון בענן" : "שמירה מקומית"}</span>
               </div>
             )}
             <button
               type="button"
               onClick={handleBackup}
-              className="grid h-8 w-8 place-items-center rounded-full bg-white text-slate-600 shadow-sm ring-1 ring-slate-200 active:scale-95"
+              className={HEADER_ICON}
               aria-label="גיבוי לקובץ"
               title="גיבוי לקובץ"
             >
@@ -137,15 +250,47 @@ export default function App() {
             </button>
             <button
               type="button"
+              onClick={() => fileRef.current?.click()}
+              disabled={restoring}
+              className={HEADER_ICON}
+              aria-label="שחזור מקובץ גיבוי"
+              title="שחזור מקובץ גיבוי"
+            >
+              <Upload size={15} />
+            </button>
+            <input
+              ref={fileRef}
+              type="file"
+              accept="application/json,.json"
+              hidden
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                void handleBackupFile(file);
+              }}
+            />
+            <button
+              type="button"
               onClick={() => void handlePush()}
-              disabled={!cloud || syncing}
-              aria-busy={syncing}
+              disabled={!cloud || syncing || checking}
+              aria-busy={syncing || checking}
               className="flex h-8 items-center gap-1 rounded-full bg-slate-900 px-3 text-[11px] font-bold text-white shadow-sm active:scale-95 disabled:opacity-50"
               aria-label="דחיפה ידנית לענן"
               title="דחיפה ידנית לענן"
             >
-              {syncing ? <Loader2 size={14} className="animate-spin" /> : <CloudUpload size={14} />}
-              {syncing ? "דוחף…" : "דחוף לענן"}
+              {syncing || checking ? <Loader2 size={14} className="animate-spin" /> : <CloudUpload size={14} />}
+              {checking && !syncing ? "בודק…" : syncing ? "מסנכרן…" : "דחוף לענן"}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSignOut()}
+              disabled={signingOut}
+              className="flex h-8 shrink-0 items-center gap-1 rounded-full px-1.5 text-[11px] font-bold text-slate-400 hover:text-slate-600 disabled:opacity-50"
+              aria-label="התנתק"
+              title="התנתק"
+            >
+              <LogOut size={14} aria-hidden="true" />
+              <span className="hidden sm:inline">התנתק</span>
             </button>
           </div>
         </div>
@@ -189,6 +334,40 @@ export default function App() {
         </Suspense>
       )}
       <UndoToast />
+      <ConfirmDialog
+        open={guard !== null}
+        tone={guard?.mode === "force" ? "danger" : "warning"}
+        busy={forcing}
+        title="במכשיר הזה יש הרבה פחות נתונים מאשר בענן"
+        body={
+          guard?.mode === "force"
+            ? "דריסה תחליף את המשימות, ההצלחות וההגדרות שבענן במה שיש במכשיר הזה. השורות המסומנות יקטנו. מומלץ לבטל ולהוריד קודם גיבוי."
+            : "ייתכן שהמכשיר לא מעודכן. אם תמשיכו, הנתונים ימוזגו: מה שקיים רק בענן יישמר ויירד למכשיר."
+        }
+        confirmLabel={guard?.mode === "force" ? "דרוס בכל זאת" : "מזג ודחוף"}
+        onCancel={() => setGuard(null)}
+        onConfirm={() => void (guard?.mode === "force" ? handleForcePush(true) : runPush())}
+      >
+        {guard && <PushDiffTable report={guard.report} />}
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={restoreCandidate !== null}
+        tone="warning"
+        busy={restoring}
+        title="לשחזר מהגיבוי?"
+        body="כל מה שבקובץ יחזור לערכו בזמן הגיבוי, כולל פריטים שנמחקו מאז. פריטים וימי ביצוע שנוספו אחרי הגיבוי יישארו."
+        confirmLabel="שחזר"
+        onCancel={() => setRestoreCandidate(null)}
+        onConfirm={() => void handleRestore()}
+      >
+        {restoreCounts && deviceCounts && (
+          <p className="mt-3 rounded-xl bg-slate-50 p-2.5 text-[12px] leading-relaxed text-slate-600">
+            בקובץ: {restoreCounts.worlds} עולמות, {restoreCounts.bubbles} פריטים, {restoreCounts.checkins} ימי ביצוע.
+            <br />
+            במכשיר: {deviceCounts.worlds} עולמות, {deviceCounts.bubbles} פריטים, {deviceCounts.checkins} ימי ביצוע.
+          </p>
+        )}
+      </ConfirmDialog>
       <ConfirmDialog
         open={forceOpen}
         tone="warning"

@@ -132,6 +132,12 @@ export function HabitAIExportModal({ open, onClose }: { open: boolean; onClose: 
         <Badge label="עמידה ביעד" value={summary.adherence === null ? "—" : `${summary.adherence}%`} />
       </div>
 
+      {summary.untimed > 0 && (
+        <p className="mt-1.5 text-[11px] text-slate-400">
+          הזמן השבועי לא כולל {summary.untimed} הרגלים ללא דקות מוגדרות או ללא תדירות (מונה).
+        </p>
+      )}
+
       <div className="mt-3 text-[11px] font-bold text-slate-400">תצוגה מקדימה</div>
       <pre
         dir="rtl"

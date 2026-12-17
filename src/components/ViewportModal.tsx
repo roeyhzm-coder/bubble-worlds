@@ -121,7 +121,7 @@ export function ViewportModal({
               }`}
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-2.5">
+              <div className={`flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 px-3 py-2.5 ${headerActions ? "flex-wrap" : ""}`}>
                 <h3 id={titleId} className="flex min-w-0 items-center gap-2 text-[15px] font-extrabold">
                   {title}
                 </h3>

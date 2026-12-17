@@ -15,7 +15,7 @@ import {
   monthlyScorecard,
   monthlyTargetLabel,
   getIntervalStatus,
-  habitFrequency,
+  estimateWeeklyMinutes,
   intervalLabel,
   israeliWeekStart,
   normalizeDurationMin,
@@ -70,27 +70,33 @@ export function collectHabits(snapshot: AppSnapshot, today: string): HabitRow[] 
   return rows;
 }
 
-/** Sessions per week × minutes per session (0 when either is unknown). */
-export function weeklyMinutes(row: HabitRow): number {
-  const minutes = normalizeDurationMin(row.item.habit_duration_min);
-  if (minutes === null) return 0;
-  const { template } = row.type;
-  if (!supportsWeeklyTarget(template)) return 0;
-  const perDay = template === "multi_daily" ? baseDailyTarget(row.item) : 1;
-  // A monthly habit spreads its sessions over the month's ~4.35 weeks.
-  const monthly = effectiveMonthlyTarget(row.item);
-  if (monthly !== null) return Math.round((minutes * monthly * perDay * 12) / 52);
-  // Every X days: 7/X sessions a week.
-  const interval = effectiveIntervalDays(row.item);
-  if (interval !== null) return Math.round((minutes * perDay * 7) / interval);
-  const days = habitFrequency(row.item);
-  return minutes * days * perDay;
+/** Times per day the habit is meant to be done (only a multi-daily habit has more than one). */
+export function timesPerDay(item: Bubble, type: TriangleType): number {
+  return type.template === "multi_daily" ? baseDailyTarget(item) : 1;
+}
+
+/** Estimated minutes per week (unrounded; 0 when the duration or the frequency is unknown). */
+export function weeklyMinutes(row: Pick<HabitRow, "item" | "type">): number {
+  if (!supportsWeeklyTarget(row.type.template)) return 0;
+  return estimateWeeklyMinutes(row.item, timesPerDay(row.item, row.type));
+}
+
+/** "6 דקות ביום · 42 דק׳ בשבוע", or null when no weekly time can be estimated. */
+export function weeklyLoadLabel(item: Bubble, type: TriangleType): string | null {
+  const weekly = weeklyMinutes({ item, type });
+  const minutes = normalizeDurationMin(item.habit_duration_min);
+  if (!weekly || minutes === null) return null;
+  const times = timesPerDay(item, type);
+  const total = `כ-${Math.max(1, Math.round(weekly))} דק׳ בשבוע`;
+  return times > 1 ? `${times} פעמים ביום × ${minutes} דק׳ = ${minutes * times} דק׳ ביום · ${total}` : total;
 }
 
 export interface HabitSummary {
   habits: number;
   topics: number;
   weeklyMinutes: number;
+  /** Habits left out of weeklyMinutes because no weekly time can be estimated for them. */
+  untimed: number;
   /** % of closed periods (last week / last month, when they applied) on target, or null with none. */
   adherence: number | null;
 }
@@ -100,7 +106,9 @@ export function summarizeHabits(rows: readonly HabitRow[]): HabitSummary {
   return {
     habits: rows.length,
     topics: topics.size,
-    weeklyMinutes: rows.reduce((sum, row) => sum + weeklyMinutes(row), 0),
+    // Rounded once, on the total, so many small habits don't accumulate rounding errors.
+    weeklyMinutes: Math.round(rows.reduce((sum, row) => sum + weeklyMinutes(row), 0)),
+    untimed: rows.filter((row) => weeklyMinutes(row) === 0).length,
     adherence: combinedAdherence(rows),
   };
 }
@@ -166,7 +174,8 @@ function frequencyLine(row: HabitRow): string {
     }
   }
   const minutes = normalizeDurationMin(item.habit_duration_min);
-  parts.push(minutes !== null ? `זמן משוער: ${minutes} דקות לפעם` : "זמן משוער: לא הוגדר");
+  const load = weeklyLoadLabel(item, type);
+  parts.push(minutes !== null ? `זמן משוער: ${minutes} דקות לפעם${load ? ` (${load})` : ""}` : "זמן משוער: לא הוגדר");
   return parts.join(" | ");
 }
 
@@ -218,6 +227,7 @@ export function buildHabitReport(snapshot: AppSnapshot, today: string, candidate
   lines.push(`- הרגלים פעילים: ${summary.habits}`);
   lines.push(`- תחומים מכוסים: ${summary.topics}`);
   lines.push(`- זמן שבועי משוער: ${summary.weeklyMinutes} דקות (${formatCredit(Math.round((summary.weeklyMinutes / 60) * 10) / 10)} שעות)`);
+  if (summary.untimed > 0) lines.push(`- לא נכללים בזמן השבועי: ${summary.untimed} הרגלים ללא דקות מוגדרות או ללא תדירות (מונה)`);
   lines.push(
     `- עמידה ביעדים (שבוע שעבר / חודש שעבר): ${summary.adherence === null ? "אין יעדים שבועיים או חודשיים מוגדרים" : `${summary.adherence}%`}`,
   );

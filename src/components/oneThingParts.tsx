@@ -60,6 +60,76 @@ export function StatusBadge({ entry, setupDone, now }: { entry: OneThingWorldEnt
   );
 }
 
+/** Long-form writing area that grows with its text (no inner scrollbar on mobile). */
+export function AutoGrowTextarea({
+  value,
+  onChange,
+  onBlur,
+  placeholder,
+  label,
+  className,
+  rows,
+  singleLine = false,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  onBlur: () => void;
+  placeholder: string;
+  label: string;
+  className: string;
+  rows?: number;
+  /** Wraps long text but never takes a line break: Enter finishes the edit. */
+  singleLine?: boolean;
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  }, [value]);
+  return (
+    <textarea
+      ref={ref}
+      // An empty "auto" field resolves to LTR, which would left-align the Hebrew placeholder.
+      dir={value ? "auto" : "rtl"}
+      rows={rows}
+      value={value}
+      aria-label={label}
+      placeholder={placeholder}
+      enterKeyHint={singleLine ? "done" : undefined}
+      onChange={(e) => onChange(singleLine ? e.target.value.replace(/\s*\n+\s*/g, " ") : e.target.value)}
+      onKeyDown={(e) => {
+        if (singleLine && e.key === "Enter" && !e.nativeEvent.isComposing) {
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
+      }}
+      onBlur={onBlur}
+      className={`block w-full resize-none overflow-hidden outline-none placeholder:text-slate-400 ${className}`}
+    />
+  );
+}
+
+/** Commits pending drafts when the app is hidden or the component goes away. */
+export function useFlushOnLeave(flush: () => void): void {
+  const latest = useRef(flush);
+  latest.current = flush;
+  useEffect(() => {
+    const run = () => latest.current();
+    const onHide = () => {
+      if (document.visibilityState === "hidden") run();
+    };
+    document.addEventListener("visibilitychange", onHide);
+    window.addEventListener("pagehide", run);
+    return () => {
+      document.removeEventListener("visibilitychange", onHide);
+      window.removeEventListener("pagehide", run);
+      run();
+    };
+  }, []);
+}
+
 export interface Draft {
   value: string;
   /** True from the first keystroke until the debounced commit lands. */

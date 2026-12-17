@@ -9,6 +9,7 @@ import { BacklogTasksView } from "./BacklogTasksView";
 import { DailyImportantSelector } from "./DailyImportantSelector";
 import { DailyStarSelector } from "./DailyStarSelector";
 import { DailyTaskNoteModal } from "./DailyTaskNoteModal";
+import { TodayPriorityCard } from "./TodayPriorityCard";
 import type { DailyTask } from "../types";
 
 export function DailyTasks() {
@@ -181,6 +182,7 @@ export function DailyTasks() {
         </div>
       ) : (
       <div className="min-h-0 flex-1 space-y-2 overflow-y-auto overflow-x-hidden px-3 scroll-clear no-scrollbar">
+        {!planningTomorrow && <TodayPriorityCard />}
         <AnimatePresence initial={false}>
           {starred.length > 0 && (
             <motion.section

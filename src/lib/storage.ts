@@ -1,32 +1,44 @@
-import { BUBBLE_EXTRA_KEYS, type AppSnapshot, type Bubble } from "../types";
+import type { AppSnapshot, Bubble } from "../types";
 import { mergeDailyTasks } from "./daily";
-import { EMPTY_SNAPSHOT, STORAGE_KEY, mergeSeed } from "./defaults";
+import {
+  DEFAULT_COLOR_ROLES,
+  DEFAULT_PAGE_LABELS,
+  EMPTY_SNAPSHOT,
+  STORAGE_KEY,
+  mergeSeed,
+  newId,
+} from "./defaults";
 import { asBacklog, mergeBacklogTasks } from "./backlog";
 import { asHabitTopics, mergeHabitTopics } from "./habitTopics";
 import { asOneThing, mergeOneThingState } from "./oneThing";
+import { mergeBubbleClocks } from "./rowMerge";
 import { mergeSuccesses } from "./successes";
 import { mergeTriangleTypeLists } from "./triangles";
+
+/** Tolerant read of a saved snapshot: any older or partial shape gets today's defaults. */
+function parseSnapshot(parsed: Partial<AppSnapshot>): AppSnapshot {
+  return mergeSeed({
+    categories: Array.isArray(parsed.categories) ? parsed.categories : [],
+    bubbles: Array.isArray(parsed.bubbles) ? parsed.bubbles : [],
+    colorRoles: parsed.colorRoles ?? EMPTY_SNAPSHOT.colorRoles,
+    pageLabels: parsed.pageLabels ?? EMPTY_SNAPSHOT.pageLabels,
+    listViews: parsed.listViews ?? {},
+    triangleTypes: Array.isArray(parsed.triangleTypes) ? parsed.triangleTypes : [],
+    dailyTasks: Array.isArray(parsed.dailyTasks) ? parsed.dailyTasks : [],
+    successes: Array.isArray(parsed.successes) ? parsed.successes : [],
+    deletedIds: Array.isArray(parsed.deletedIds) ? parsed.deletedIds : [],
+    habitTopics: asHabitTopics(parsed.habitTopics),
+    backlog: safeBacklog(parsed.backlog),
+    oneThing: safeOneThing(parsed.oneThing),
+    ...(typeof parsed.hierarchyEpoch === "string" ? { hierarchyEpoch: parsed.hierarchyEpoch } : {}),
+  });
+}
 
 export function loadLocal(): AppSnapshot {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return mergeSeed(EMPTY_SNAPSHOT);
-    const parsed = JSON.parse(raw) as Partial<AppSnapshot>;
-    return mergeSeed({
-      categories: Array.isArray(parsed.categories) ? parsed.categories : [],
-      bubbles: Array.isArray(parsed.bubbles) ? parsed.bubbles : [],
-      colorRoles: parsed.colorRoles ?? EMPTY_SNAPSHOT.colorRoles,
-      pageLabels: parsed.pageLabels ?? EMPTY_SNAPSHOT.pageLabels,
-      listViews: parsed.listViews ?? {},
-      triangleTypes: Array.isArray(parsed.triangleTypes) ? parsed.triangleTypes : [],
-      dailyTasks: Array.isArray(parsed.dailyTasks) ? parsed.dailyTasks : [],
-      successes: Array.isArray(parsed.successes) ? parsed.successes : [],
-      deletedIds: Array.isArray(parsed.deletedIds) ? parsed.deletedIds : [],
-      habitTopics: asHabitTopics(parsed.habitTopics),
-      backlog: safeBacklog(parsed.backlog),
-      oneThing: safeOneThing(parsed.oneThing),
-      ...(typeof parsed.hierarchyEpoch === "string" ? { hierarchyEpoch: parsed.hierarchyEpoch } : {}),
-    });
+    return parseSnapshot(JSON.parse(raw) as Partial<AppSnapshot>);
   } catch {
     // Keep the unreadable payload instead of letting the next save overwrite it.
     try {
@@ -93,6 +105,64 @@ export function downloadBackup(snapshot: AppSnapshot): void {
   window.setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 
+export type BackupRead = { ok: true; snapshot: AppSnapshot } | { ok: false; error: string };
+
+/** Reads a file made by downloadBackup (or the on-device backup wrapper). Never throws. */
+export function readBackup(raw: string): BackupRead {
+  let value: unknown;
+  try {
+    value = JSON.parse(raw.replace(/^\uFEFF/, "")) as unknown;
+  } catch {
+    return { ok: false, error: "הקובץ אינו קובץ גיבוי תקין (JSON)" };
+  }
+  const outer = value as { snapshot?: unknown } | null;
+  const inner = (outer && typeof outer === "object" && outer.snapshot ? outer.snapshot : value) as
+    | Partial<AppSnapshot>
+    | null;
+  if (!inner || typeof inner !== "object" || !Array.isArray(inner.categories) || !Array.isArray(inner.bubbles)) {
+    return { ok: false, error: "הקובץ אינו גיבוי של האפליקציה" };
+  }
+  const withId = <T extends { id: string }>(rows: T[]): T[] =>
+    rows.filter((row) => Boolean(row) && typeof row === "object" && typeof row.id === "string" && row.id.length > 0);
+  try {
+    const snapshot = parseSnapshot({ ...inner, categories: withId(inner.categories), bubbles: withId(inner.bubbles) });
+    if (!snapshot.categories.length && !snapshot.bubbles.length) return { ok: false, error: "קובץ הגיבוי ריק" };
+    return { ok: true, snapshot };
+  } catch {
+    return { ok: false, error: "לא ניתן לקרוא את קובץ הגיבוי" };
+  }
+}
+
+/**
+ * Restore: everything in the backup comes back as saved (including items deleted since), and
+ * anything created after the backup stays, check-in days included. `backup` must already carry fresh clocks, so it also
+ * wins the merges on every other device.
+ */
+export function restoreSnapshot(current: AppSnapshot, backup: AppSnapshot): { next: AppSnapshot; revived: string[] } {
+  const alive = new Set(
+    [...backup.categories, ...backup.bubbles, ...backup.dailyTasks, ...backup.successes, ...backup.triangleTypes].map(
+      (item) => item.id,
+    ),
+  );
+  const revived = (current.deletedIds ?? []).filter((id) => alive.has(id));
+  const back = new Set(revived);
+  // Backlog tombstones are permanent in the cloud, so a deleted item returns under a new id.
+  const buried = new Set(current.backlog?.deleted_ids ?? []);
+  const backlog = backup.backlog
+    ? {
+        items: backup.backlog.items.map((item) => (buried.has(item.id) ? { ...item, id: newId("todo") } : item)),
+        // Deletions recorded in the backup must not remove newer items of this device.
+        deleted_ids: [],
+      }
+    : undefined;
+  const next = mergeSnapshots(
+    { ...backup, backlog, deletedIds: [] },
+    { ...current, deletedIds: (current.deletedIds ?? []).filter((id) => !back.has(id)) },
+    "local",
+  );
+  return { next, revived };
+}
+
 export type MergePreference = "local" | "remote";
 
 function fillBlanks<T extends object>(primary: T, secondary?: T): T {
@@ -125,32 +195,26 @@ function mergeById<T extends { id: string }>(
   return merged;
 }
 
-/**
- * Extras fields follow the side whose `extras_updated_at` is newer, per item, regardless of
- * `prefer`, so edits from another device are never lost to a stale local copy (or vice versa).
- * Equal clocks (including legacy items with none) keep the `prefer` result untouched.
- */
-function mergeBubbleExtras(merged: Bubble[], local: Bubble[], remote: Bubble[]): Bubble[] {
-  const localById = new Map(local.map((item) => [item.id, item]));
-  const remoteById = new Map(remote.map((item) => [item.id, item]));
-  return merged.map((item) => {
-    const l = localById.get(item.id);
-    const r = remoteById.get(item.id);
-    if (!l || !r) return item;
-    const lt = l.extras_updated_at ?? 0;
-    const rt = r.extras_updated_at ?? 0;
-    if (lt === rt) return item;
-    const winner = lt > rt ? l : r;
-    const next: Record<string, unknown> = { ...item, extras_updated_at: Math.max(lt, rt) };
-    for (const key of BUBBLE_EXTRA_KEYS) next[key] = winner[key];
-    return next as unknown as Bubble;
-  });
+/** Map settings: a value still at its default never beats a customized one from the other side. */
+function pickCustom<T extends object>(local: T, remote: T, defaults: T, prefer: MergePreference): T {
+  const out = { ...remote, ...local } as Record<string, unknown>;
+  const l = local as Record<string, unknown>;
+  const r = remote as Record<string, unknown>;
+  const d = defaults as Record<string, unknown>;
+  for (const key of Object.keys(out)) {
+    if (l[key] === undefined || r[key] === undefined) continue;
+    if (l[key] === d[key]) out[key] = r[key];
+    else if (r[key] === d[key]) out[key] = l[key];
+    else out[key] = prefer === "local" ? l[key] : r[key];
+  }
+  return out as T;
 }
 
 /**
  * Never drops local data: every local category, bubble, task, success and setting survives.
  * Remote-only items are added. `prefer` only decides whose field values win on shared ids:
  * "local" (default, startup + manual push) or "remote" (live updates from another device).
+ * Bubbles are the exception: they follow their own clocks (see rowMerge.ts).
  */
 export function mergeSnapshots(
   local: AppSnapshot,
@@ -169,13 +233,14 @@ export function mergeSnapshots(
 
   return mergeSeed({
     categories: mergeById(local.categories, remote.categories, deleted, prefer),
-    bubbles: mergeBubbleExtras(
+    bubbles: mergeBubbleClocks(
       mergeById(local.bubbles, remote.bubbles, deleted, prefer),
       local.bubbles,
       remote.bubbles,
+      prefer === "local",
     ),
-    colorRoles: pick(local.colorRoles, remote.colorRoles),
-    pageLabels: pick(local.pageLabels, remote.pageLabels),
+    colorRoles: pickCustom(local.colorRoles, remote.colorRoles, DEFAULT_COLOR_ROLES, prefer),
+    pageLabels: pickCustom(local.pageLabels, remote.pageLabels, DEFAULT_PAGE_LABELS, prefer),
     listViews: pick(local.listViews, remote.listViews),
     triangleTypes: mergeTriangleTypeLists(local.triangleTypes ?? [], remote.triangleTypes ?? [], deleted, prefer),
     dailyTasks: mergeDailyTasks(dailyA ?? [], dailyB ?? [], deleted),
@@ -206,7 +271,18 @@ export function needsHierarchyAdoption(local: AppSnapshot, remote: AppSnapshot):
  * foreign key and nothing disappears.
  */
 export function adoptRemoteHierarchy(local: AppSnapshot, remote: AppSnapshot): AppSnapshot {
-  const merged = mergeSnapshots(local, remote, "remote");
+  const base = mergeSnapshots(local, remote, "remote");
+  // The cloud's placement wins even for a row edited more recently on this device.
+  const placed = new Map(remote.bubbles.map((bubble) => [bubble.id, bubble]));
+  const merged: AppSnapshot = {
+    ...base,
+    bubbles: base.bubbles.map((bubble) => {
+      const cloud = placed.get(bubble.id);
+      return cloud
+        ? { ...bubble, category_id: cloud.category_id, parent_bubble_id: cloud.parent_bubble_id }
+        : bubble;
+    }),
+  };
   const categoryIds = new Set(merged.categories.map((category) => category.id));
   const fallback = [...merged.categories].sort((a, b) => a.order_index - b.order_index)[0]?.id;
   const byId = new Map(merged.bubbles.map((bubble) => [bubble.id, bubble]));

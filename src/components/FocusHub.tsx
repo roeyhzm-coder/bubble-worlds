@@ -15,6 +15,7 @@ import { useApp } from "../state/AppProvider";
 import type { Bubble, RoutineTime, TriangleType } from "../types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { HabitAIExportModal } from "./HabitAIExportModal";
+import { HabitInfoButton } from "./HabitInfoButton";
 import { CategoryFrequencyBar } from "./FrequencyControl";
 import { IntervalPill, MonthlyPills, WeeklyPills } from "./HabitProfile";
 import { HabitTopicsModal } from "./HabitTopicsModal";
@@ -699,6 +700,7 @@ function HubCard({
           className={`shrink-0 text-slate-400 transition-transform ${open ? "rotate-180" : ""}`}
         />
       </button>
+        {!open && <HabitInfoButton item={item} type={type} />}
         <button
           type="button"
           onClick={(e) => {

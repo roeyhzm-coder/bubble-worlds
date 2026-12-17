@@ -3,6 +3,7 @@
 import {
   WEEK_LABELS,
   adherenceRate,
+  estimateWeeklyMinutes,
   effectiveWeeklyTarget,
   habitFrequency,
   habitStartDay,
@@ -265,6 +266,17 @@ const TODAY = "2026-11-26";
   const merged1 = mergeExtras(desktop, phone);
   const merged2 = mergeExtras(phone, desktop);
   check("newer interval edit wins the merge either way", merged1.interval_days === 14 && merged1.weekly_target === null && merged2.interval_days === 14 && merged2.weekly_target === null);
+}
+
+// Estimated weekly time: minutes × times per day × days per week.
+{
+  const item = (patch: Partial<Bubble>) => ({ weekly_frequency: 7, habit_duration_min: 2, ...patch }) as Bubble;
+  check("3 times a day × 2 min, daily = 42 min a week", estimateWeeklyMinutes(item({}), 3) === 42);
+  check("3 times a day × 2 min, 5 days a week = 30", estimateWeeklyMinutes(item({ weekly_target: 5 }), 3) === 30);
+  check("once a day × 20 min, 3 a week = 60", estimateWeeklyMinutes(item({ habit_duration_min: 20, weekly_target: 3 }), 1) === 60);
+  check("every 14 days × 30 min = 15", estimateWeeklyMinutes(item({ habit_duration_min: 30, interval_days: 14 }), 1) === 15);
+  check("monthly × 52 min = 12", estimateWeeklyMinutes(item({ habit_duration_min: 52, monthly_target: 1 }), 1) === 12);
+  check("no duration = 0", estimateWeeklyMinutes(item({ habit_duration_min: null }), 3) === 0);
 }
 
 if (failures) {

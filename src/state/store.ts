@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -8,6 +9,7 @@ import {
   type SetStateAction,
 } from "react";
 import { repairDone, repairStrayListItems } from "../lib/repair";
+import { stampChangedRows } from "../lib/rowMerge";
 import { loadLocal, saveLocal } from "../lib/storage";
 import { syncBubbleExtras } from "../lib/supabase";
 import type { AppSnapshot } from "../types";
@@ -43,17 +45,36 @@ export function useStore(): Store {
   const applyingRemote = useRef(false);
   const extrasTimer = useRef<number | null>(null);
 
-  const mutate = useCallback((updater: (prev: AppSnapshot) => AppSnapshot) => {
-    ignoreRemoteUntil.current = Date.now() + 900;
-    setSnapshot((prev) => updater(prev));
+  /** Set when an edit stamped a row clock; the effect below then syncs the clocks. */
+  const clocksPending = useRef(false);
+
+  // Every local edit passes through mutate / commit, so this is the one place that stamps
+  // row_updated_at. Remote merges use setSnapshot directly and keep the clocks they carry.
+  const withClocks = useCallback((prev: AppSnapshot, next: AppSnapshot): AppSnapshot => {
+    const bubbles = stampChangedRows(prev.bubbles, next.bubbles, Date.now());
+    if (bubbles === next.bubbles) return next;
+    clocksPending.current = true;
+    return { ...next, bubbles };
   }, []);
 
-  const commit = useCallback((next: AppSnapshot, quietMs = 2500) => {
-    ignoreRemoteUntil.current = Date.now() + quietMs;
-    snapshotRef.current = next;
-    setSnapshot(next);
-    saveLocal(next);
-  }, []);
+  const mutate = useCallback(
+    (updater: (prev: AppSnapshot) => AppSnapshot) => {
+      ignoreRemoteUntil.current = Date.now() + 900;
+      setSnapshot((prev) => withClocks(prev, updater(prev)));
+    },
+    [withClocks],
+  );
+
+  const commit = useCallback(
+    (raw: AppSnapshot, quietMs = 2500) => {
+      ignoreRemoteUntil.current = Date.now() + quietMs;
+      const next = withClocks(snapshotRef.current, raw);
+      snapshotRef.current = next;
+      setSnapshot(next);
+      saveLocal(next);
+    },
+    [withClocks],
+  );
 
   const scheduleExtrasSync = useCallback(() => {
     if (extrasTimer.current) window.clearTimeout(extrasTimer.current);
@@ -64,6 +85,12 @@ export function useStore(): Store {
       void syncBubbleExtras(current.bubbles, current.deletedIds);
     }, EXTRAS_SYNC_DELAY_MS);
   }, []);
+
+  useEffect(() => {
+    if (!clocksPending.current) return;
+    clocksPending.current = false;
+    scheduleExtrasSync();
+  }, [scheduleExtrasSync, snapshot]);
 
   return useMemo(
     () => ({

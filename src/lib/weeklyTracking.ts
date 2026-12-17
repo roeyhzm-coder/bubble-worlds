@@ -326,6 +326,25 @@ export function habitCadence(item: FrequencySource): Cadence {
   return effectiveWeeklyTarget(item) !== null ? "weekly" : "daily";
 }
 
+/**
+ * Estimated minutes per week, unrounded: minutes per time × times per day × days per week.
+ * Monthly habits spread over the year's 52 weeks, every-X-days habits count 7/X days a week.
+ * 0 when the duration was never set.
+ */
+export function estimateWeeklyMinutes(
+  item: FrequencySource & { habit_duration_min?: number | null },
+  timesPerDay: number,
+): number {
+  const minutes = normalizeDurationMin(item.habit_duration_min);
+  if (minutes === null) return 0;
+  const perDay = minutes * Math.max(1, timesPerDay);
+  const monthly = effectiveMonthlyTarget(item);
+  if (monthly !== null) return (perDay * monthly * 12) / 52;
+  const interval = effectiveIntervalDays(item);
+  if (interval !== null) return (perDay * 7) / interval;
+  return perDay * habitFrequency(item);
+}
+
 /** "פעם בחודש" / "3 פעמים בחודש". */
 export function monthlyTargetLabel(target: number): string {
   return target === 1 ? "פעם בחודש" : `${target} פעמים בחודש`;
